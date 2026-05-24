@@ -211,6 +211,71 @@ class TestDashboardAppLifecycle(unittest.TestCase):
             )
         )
 
+    def test_offline_run_can_loop_after_terminal_epoch(self):
+        terminal_frame = types.SimpleNamespace(replay_index=3, replay_total=4)
+
+        self.assertTrue(
+            self.dashboard_app._should_loop_offline_replay(
+                "Offline PhysioNet",
+                terminal_frame,
+                run_enabled=True,
+                loop_enabled=True,
+            )
+        )
+        self.assertFalse(
+            self.dashboard_app._should_loop_offline_replay(
+                "Offline PhysioNet",
+                terminal_frame,
+                run_enabled=True,
+                loop_enabled=False,
+            )
+        )
+        self.assertFalse(
+            self.dashboard_app._should_loop_offline_replay(
+                "BrainFlow synthetic",
+                terminal_frame,
+                run_enabled=True,
+                loop_enabled=True,
+            )
+        )
+
+    def test_rerun_scheduler_continues_terminal_offline_epoch_only_when_looping(self):
+        terminal_frame = types.SimpleNamespace(replay_index=3, replay_total=4)
+        non_terminal_frame = types.SimpleNamespace(replay_index=2, replay_total=4)
+
+        self.assertTrue(
+            self.dashboard_app._should_schedule_rerun(
+                "Offline PhysioNet",
+                terminal_frame,
+                run_enabled=True,
+                loop_enabled=True,
+            )
+        )
+        self.assertFalse(
+            self.dashboard_app._should_schedule_rerun(
+                "Offline PhysioNet",
+                terminal_frame,
+                run_enabled=True,
+                loop_enabled=False,
+            )
+        )
+        self.assertTrue(
+            self.dashboard_app._should_schedule_rerun(
+                "Offline PhysioNet",
+                non_terminal_frame,
+                run_enabled=True,
+                loop_enabled=False,
+            )
+        )
+        self.assertFalse(
+            self.dashboard_app._should_schedule_rerun(
+                "Offline PhysioNet",
+                non_terminal_frame,
+                run_enabled=False,
+                loop_enabled=True,
+            )
+        )
+
     def test_default_device_prefers_cuda_when_available(self):
         with patch.object(self.dashboard_app, "_cuda_available", return_value=True):
             options, index = self.dashboard_app._device_options_and_default()

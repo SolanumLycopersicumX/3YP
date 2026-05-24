@@ -2,11 +2,18 @@ from __future__ import annotations
 
 import csv
 import json
+import os
+import tempfile
 from collections.abc import Iterable
 from pathlib import Path
 
-import matplotlib
 import numpy as np
+
+_DEFAULT_MPLCONFIGDIR = Path(tempfile.gettempdir()) / "3yp-matplotlib-cache"
+_DEFAULT_MPLCONFIGDIR.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("MPLCONFIGDIR", str(_DEFAULT_MPLCONFIGDIR))
+
+import matplotlib
 
 matplotlib.use("Agg")
 from matplotlib import pyplot as plt

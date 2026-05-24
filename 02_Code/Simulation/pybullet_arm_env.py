@@ -131,25 +131,47 @@ class PyBulletArmEnv(gym.Env):
                 d_ud = -self.cfg.joint_step * (-1.0 if self.cfg.invert_ud else 1.0)
 
             if self._idx_lr is not None:
-                cur = pb.getJointState(self._robot, self._idx_lr)[0]
+                cur = pb.getJointState(
+                    self._robot,
+                    self._idx_lr,
+                    physicsClientId=self._client,
+                )[0]
                 try:
                     jpos = self._q_indices.index(self._idx_lr)
                     lo = self._lower_limits[jpos]; hi = self._upper_limits[jpos]
                 except ValueError:
                     lo, hi = -3.14, 3.14
                 target = float(np.clip(cur + d_lr, lo, hi))
-                pb.setJointMotorControl2(self._robot, self._idx_lr, controlMode=pb.POSITION_CONTROL, targetPosition=target, force=300)
+                pb.setJointMotorControl2(
+                    self._robot,
+                    self._idx_lr,
+                    controlMode=pb.POSITION_CONTROL,
+                    targetPosition=target,
+                    force=300,
+                    physicsClientId=self._client,
+                )
             if self._idx_ud is not None:
-                cur = pb.getJointState(self._robot, self._idx_ud)[0]
+                cur = pb.getJointState(
+                    self._robot,
+                    self._idx_ud,
+                    physicsClientId=self._client,
+                )[0]
                 try:
                     jpos = self._q_indices.index(self._idx_ud)
                     lo = self._lower_limits[jpos]; hi = self._upper_limits[jpos]
                 except ValueError:
                     lo, hi = -3.14, 3.14
                 target = float(np.clip(cur + d_ud, lo, hi))
-                pb.setJointMotorControl2(self._robot, self._idx_ud, controlMode=pb.POSITION_CONTROL, targetPosition=target, force=300)
+                pb.setJointMotorControl2(
+                    self._robot,
+                    self._idx_ud,
+                    controlMode=pb.POSITION_CONTROL,
+                    targetPosition=target,
+                    force=300,
+                    physicsClientId=self._client,
+                )
             for _ in range(self.cfg.substeps):
-                pb.stepSimulation()
+                pb.stepSimulation(physicsClientId=self._client)
             self._step_count += 1
             obs = np.array([self._target_y, self._target_z], dtype=np.float32)
             terminated = self._step_count >= self.cfg.max_steps
@@ -186,7 +208,13 @@ class PyBulletArmEnv(gym.Env):
             if self._view_matrix is None:
                 self._setup_camera()
             w, h = self.cfg.render_width, self.cfg.render_height
-            img = pb.getCameraImage(width=w, height=h, viewMatrix=self._view_matrix, projectionMatrix=self._proj_matrix)
+            img = pb.getCameraImage(
+                width=w,
+                height=h,
+                viewMatrix=self._view_matrix,
+                projectionMatrix=self._proj_matrix,
+                physicsClientId=self._client,
+            )
             rgba = np.asarray(img[2], dtype=np.uint8).reshape(h, w, 4)
             rgb = rgba[..., :3]
             return rgb
@@ -199,7 +227,11 @@ class PyBulletArmEnv(gym.Env):
         """
         ee = (np.nan, np.nan, np.nan)
         try:
-            link = pb.getLinkState(self._robot, self._ee_link_index)
+            link = pb.getLinkState(
+                self._robot,
+                self._ee_link_index,
+                physicsClientId=self._client,
+            )
             if isinstance(link, (list, tuple)):
                 ee = link[0]
         except Exception:
@@ -230,12 +262,15 @@ class PyBulletArmEnv(gym.Env):
         mode = pb.GUI if (self.render_mode == "human" and self.cfg.use_gui) else pb.DIRECT
         self._client = pb.connect(mode)
         if pybullet_data is not None:
-            pb.setAdditionalSearchPath(pybullet_data.getDataPath())
+            pb.setAdditionalSearchPath(
+                pybullet_data.getDataPath(),
+                physicsClientId=self._client,
+            )
 
     def _reset_sim(self):
         pb.resetSimulation(physicsClientId=self._client)
-        pb.setTimeStep(self.cfg.time_step)
-        pb.setGravity(*self.cfg.gravity)
+        pb.setTimeStep(self.cfg.time_step, physicsClientId=self._client)
+        pb.setGravity(*self.cfg.gravity, physicsClientId=self._client)
         # Load or create a ground plane
         self._plane = None
         if self.cfg.load_plane:
@@ -246,8 +281,14 @@ class PyBulletArmEnv(gym.Env):
                     plane_path = os.path.abspath(self.cfg.plane_urdf)
                     plane_dir = os.path.dirname(plane_path)
                     if plane_dir:
-                        pb.setAdditionalSearchPath(plane_dir)
-                    self._plane = pb.loadURDF(plane_path)
+                        pb.setAdditionalSearchPath(
+                            plane_dir,
+                            physicsClientId=self._client,
+                        )
+                    self._plane = pb.loadURDF(
+                        plane_path,
+                        physicsClientId=self._client,
+                    )
                     loaded = True
                 except Exception:
                     loaded = False
@@ -257,23 +298,40 @@ class PyBulletArmEnv(gym.Env):
                     here = os.path.dirname(os.path.abspath(__file__))
                     local_plane = os.path.join(here, "assets", "pybullet", "plane.urdf")
                     if os.path.exists(local_plane):
-                        pb.setAdditionalSearchPath(os.path.dirname(local_plane))
-                        self._plane = pb.loadURDF(local_plane)
+                        pb.setAdditionalSearchPath(
+                            os.path.dirname(local_plane),
+                            physicsClientId=self._client,
+                        )
+                        self._plane = pb.loadURDF(
+                            local_plane,
+                            physicsClientId=self._client,
+                        )
                         loaded = True
                 except Exception:
                     loaded = False
             # 3) Next: pybullet_data/plane.urdf
             if (not loaded) and (pybullet_data is not None):
                 try:
-                    self._plane = pb.loadURDF("plane.urdf")
+                    self._plane = pb.loadURDF(
+                        "plane.urdf",
+                        physicsClientId=self._client,
+                    )
                     loaded = True
                 except Exception:
                     loaded = False
             # 4) Last resort: procedural infinite plane
             if not loaded:
                 try:
-                    col_id = pb.createCollisionShape(pb.GEOM_PLANE, planeNormal=[0, 0, 1])
-                    self._plane = pb.createMultiBody(baseMass=0, baseCollisionShapeIndex=col_id)
+                    col_id = pb.createCollisionShape(
+                        pb.GEOM_PLANE,
+                        planeNormal=[0, 0, 1],
+                        physicsClientId=self._client,
+                    )
+                    self._plane = pb.createMultiBody(
+                        baseMass=0,
+                        baseCollisionShapeIndex=col_id,
+                        physicsClientId=self._client,
+                    )
                 except Exception:
                     self._plane = None
 
@@ -284,7 +342,10 @@ class PyBulletArmEnv(gym.Env):
             try:
                 urdf_dir = os.path.dirname(os.path.abspath(urdf))
                 if urdf_dir:
-                    pb.setAdditionalSearchPath(urdf_dir)
+                    pb.setAdditionalSearchPath(
+                        urdf_dir,
+                        physicsClientId=self._client,
+                    )
             except Exception:
                 pass
         else:
@@ -296,15 +357,20 @@ class PyBulletArmEnv(gym.Env):
             urdf = os.path.join(pybullet_data.getDataPath(), "kuka_iiwa/model.urdf")
 
         # Spawn robot at origin
-        self._robot = pb.loadURDF(urdf, basePosition=[0, 0, 0], useFixedBase=self.cfg.fixed_base)
+        self._robot = pb.loadURDF(
+            urdf,
+            basePosition=[0, 0, 0],
+            useFixedBase=self.cfg.fixed_base,
+            physicsClientId=self._client,
+        )
 
         # Collect controllable joint indices
         self._q_indices = []
         self._lower_limits, self._upper_limits, self._joint_ranges = [], [], []
-        n_j = pb.getNumJoints(self._robot)
+        n_j = pb.getNumJoints(self._robot, physicsClientId=self._client)
         last_idx = 0
         for j in range(n_j):
-            info = pb.getJointInfo(self._robot, j)
+            info = pb.getJointInfo(self._robot, j, physicsClientId=self._client)
             joint_type = info[2]
             jname = info[1].decode("utf-8") if isinstance(info[1], (bytes, bytearray)) else str(info[1])
             self._name_to_index[jname] = j
@@ -328,7 +394,11 @@ class PyBulletArmEnv(gym.Env):
             self._target_y = float(np.clip(self.cfg.start_y, *self.cfg.y_limits))
             self._target_z = float(np.clip(self.cfg.start_z, *self.cfg.z_limits))
         else:
-            link_state = pb.getLinkState(self._robot, self._ee_link_index)
+            link_state = pb.getLinkState(
+                self._robot,
+                self._ee_link_index,
+                physicsClientId=self._client,
+            )
             _, _, _, _, _, world_pos, _ = link_state[:7] + (link_state[4],)
             if world_pos is not None:
                 self._target_y = float(np.clip(world_pos[1], *self.cfg.y_limits))
@@ -344,7 +414,15 @@ class PyBulletArmEnv(gym.Env):
         self._rest_q = []
         for j in self._q_indices:
             try:
-                self._rest_q.append(float(pb.getJointState(self._robot, j)[0]))
+                self._rest_q.append(
+                    float(
+                        pb.getJointState(
+                            self._robot,
+                            j,
+                            physicsClientId=self._client,
+                        )[0]
+                    )
+                )
             except Exception:
                 self._rest_q.append(0.0)
 
@@ -379,7 +457,11 @@ class PyBulletArmEnv(gym.Env):
         # Map target in YZ to world coordinates; keep X fixed near base
         target_pos = np.array([0.3, float(y), float(z)], dtype=np.float32)
         # Keep current end-effector orientation
-        cur = pb.getLinkState(self._robot, self._ee_link_index)
+        cur = pb.getLinkState(
+            self._robot,
+            self._ee_link_index,
+            physicsClientId=self._client,
+        )
         orn = cur[5] if len(cur) > 5 else pb.getQuaternionFromEuler([0, 0, 0])
         # IK to compute joint targets
         try:
@@ -393,40 +475,68 @@ class PyBulletArmEnv(gym.Env):
                 jointRanges=self._joint_ranges,
                 restPoses=self._rest_q,
                 maxNumIterations=60,
+                physicsClientId=self._client,
             )
         except TypeError:
-            q = pb.calculateInverseKinematics(self._robot, self._ee_link_index, target_pos, orn)
+            q = pb.calculateInverseKinematics(
+                self._robot,
+                self._ee_link_index,
+                target_pos,
+                orn,
+                physicsClientId=self._client,
+            )
         # Apply to controllable joints
         for i, j_idx in enumerate(self._q_indices):
             if i < len(q):
-                pb.setJointMotorControl2(self._robot, j_idx, controlMode=pb.POSITION_CONTROL, targetPosition=q[i], force=200)
+                pb.setJointMotorControl2(
+                    self._robot,
+                    j_idx,
+                    controlMode=pb.POSITION_CONTROL,
+                    targetPosition=q[i],
+                    force=200,
+                    physicsClientId=self._client,
+                )
         # Update rest poses to reduce null-space drift next step
         self._rest_q = [float(q[i]) if i < len(q) else self._rest_q[i] for i in range(len(self._q_indices))]
         # Step simulation
         for _ in range(self.cfg.substeps):
-            pb.stepSimulation()
+            pb.stepSimulation(physicsClientId=self._client)
 
     def _apply_home_pose(self):
         if self.cfg.home_joint_positions:
             for j_idx, pos in self.cfg.home_joint_positions.items():
                 try:
-                    pb.setJointMotorControl2(self._robot, int(j_idx), controlMode=pb.POSITION_CONTROL, targetPosition=float(pos), force=300)
+                    pb.setJointMotorControl2(
+                        self._robot,
+                        int(j_idx),
+                        controlMode=pb.POSITION_CONTROL,
+                        targetPosition=float(pos),
+                        force=300,
+                        physicsClientId=self._client,
+                    )
                 except Exception:
                     pass
             for _ in range(self.cfg.substeps * 5):
-                pb.stepSimulation()
+                pb.stepSimulation(physicsClientId=self._client)
         elif self.cfg.home_mid:
-            n_j = pb.getNumJoints(self._robot)
+            n_j = pb.getNumJoints(self._robot, physicsClientId=self._client)
             for j in range(n_j):
-                info = pb.getJointInfo(self._robot, j)
+                info = pb.getJointInfo(self._robot, j, physicsClientId=self._client)
                 jtype = info[2]
                 if jtype in (pb.JOINT_REVOLUTE, pb.JOINT_PRISMATIC):
                     lo, hi = float(info[8]), float(info[9])
                     if np.isfinite(lo) and np.isfinite(hi) and hi > lo:
                         mid = 0.5 * (lo + hi)
-                        pb.setJointMotorControl2(self._robot, j, controlMode=pb.POSITION_CONTROL, targetPosition=mid, force=300)
+                        pb.setJointMotorControl2(
+                            self._robot,
+                            j,
+                            controlMode=pb.POSITION_CONTROL,
+                            targetPosition=mid,
+                            force=300,
+                            physicsClientId=self._client,
+                        )
             for _ in range(self.cfg.substeps * 5):
-                pb.stepSimulation()
+                pb.stepSimulation(physicsClientId=self._client)
 
     # public helper for pulse mode
     def center(self):
@@ -445,8 +555,20 @@ class PyBulletArmEnv(gym.Env):
         # Lines parallel to X (vary Y)
         y_vals = np.arange(-sz, sz + 1e-6, st)
         for y in y_vals:
-            pb.addUserDebugLine([ -sz, y, z], [ sz, y, z], [r, g, b], lineWidth=lw)
+            pb.addUserDebugLine(
+                [-sz, y, z],
+                [sz, y, z],
+                [r, g, b],
+                lineWidth=lw,
+                physicsClientId=self._client,
+            )
         # Lines parallel to Y (vary X)
         x_vals = np.arange(-sz, sz + 1e-6, st)
         for x in x_vals:
-            pb.addUserDebugLine([ x, -sz, z], [ x,  sz, z], [r, g, b], lineWidth=lw)
+            pb.addUserDebugLine(
+                [x, -sz, z],
+                [x, sz, z],
+                [r, g, b],
+                lineWidth=lw,
+                physicsClientId=self._client,
+            )

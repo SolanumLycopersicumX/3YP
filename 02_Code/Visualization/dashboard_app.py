@@ -363,6 +363,32 @@ def _should_advance(
     return True
 
 
+def _should_loop_offline_replay(
+    mode: str,
+    frame: DashboardFrame | None,
+    run_enabled: bool,
+    loop_enabled: bool,
+) -> bool:
+    return (
+        run_enabled
+        and loop_enabled
+        and _offline_replay_finished(mode, frame)
+    )
+
+
+def _should_schedule_rerun(
+    mode: str,
+    frame: DashboardFrame | None,
+    run_enabled: bool,
+    loop_enabled: bool,
+) -> bool:
+    if not run_enabled:
+        return False
+    if _offline_replay_finished(mode, frame):
+        return loop_enabled
+    return True
+
+
 def _reset_run(source, arm_settings: dict | None = None) -> None:
     reset = getattr(source, "reset", None)
     if callable(reset):
@@ -415,6 +441,9 @@ def main() -> None:
             step=0.1,
         )
         run_enabled = st.checkbox("Run", value=False)
+        loop_offline = False
+        if mode == "Offline PhysioNet":
+            loop_offline = st.checkbox("Loop offline replay", value=True)
         step_clicked = st.button("Step")
         reset_clicked = st.button("Reset")
         export_clicked = st.button("Export log")
@@ -454,6 +483,14 @@ def main() -> None:
         if reset_clicked:
             _reset_run(source, arm_settings=arm_settings)
 
+        if _should_loop_offline_replay(
+            mode,
+            st.session_state["last_frame"],
+            run_enabled=run_enabled,
+            loop_enabled=loop_offline,
+        ):
+            _reset_run(source, arm_settings=arm_settings)
+
         should_advance = _should_advance(
             mode,
             st.session_state["last_frame"],
@@ -484,10 +521,15 @@ def main() -> None:
             st.success(f"Exported {json_path} and {csv_path}")
 
         replay_finished = _offline_replay_finished(mode, st.session_state["last_frame"])
-        if replay_finished and (run_enabled or step_clicked):
+        if replay_finished and (step_clicked or (run_enabled and not loop_offline)):
             st.info("Offline replay reached the final selected epoch. Reset or change the range to replay again.")
 
-        if run_enabled and not replay_finished:
+        if _should_schedule_rerun(
+            mode,
+            st.session_state["last_frame"],
+            run_enabled=run_enabled,
+            loop_enabled=loop_offline,
+        ):
             if playback_delay > 0:
                 time.sleep(playback_delay)
             st.rerun()

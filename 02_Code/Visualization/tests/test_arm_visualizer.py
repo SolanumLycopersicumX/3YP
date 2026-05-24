@@ -1,9 +1,11 @@
 import unittest
+import tempfile
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 
-from arm_visualizer import ArmVisualizer, default_so101_urdf_path
+from arm_visualizer import ArmVisualizer
 
 
 class FakeConfig:
@@ -55,6 +57,47 @@ class StepFailingEnv(FakeEnv):
         raise RuntimeError("step failed")
 
 
+def _write_minimal_urdf(path: Path, name: str) -> None:
+    path.write_text(
+        f"""<?xml version="1.0"?>
+<robot name="{name}">
+  <link name="base_link">
+    <visual>
+      <geometry>
+        <box size="0.05 0.05 0.05"/>
+      </geometry>
+    </visual>
+    <collision>
+      <geometry>
+        <box size="0.05 0.05 0.05"/>
+      </geometry>
+    </collision>
+  </link>
+  <link name="tip_link">
+    <visual>
+      <origin xyz="0 0 0.1"/>
+      <geometry>
+        <box size="0.03 0.03 0.03"/>
+      </geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.1"/>
+      <geometry>
+        <box size="0.03 0.03 0.03"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="fixed_tip" type="fixed">
+    <parent link="base_link"/>
+    <child link="tip_link"/>
+    <origin xyz="0 0 0.1"/>
+  </joint>
+</robot>
+""",
+        encoding="utf-8",
+    )
+
+
 class TestArmVisualizer(unittest.TestCase):
     def test_fake_env_updates_trajectory_and_frame(self):
         visualizer = ArmVisualizer(env_cls=FakeEnv, cfg_cls=FakeConfig, step_size=0.1)
@@ -66,29 +109,42 @@ class TestArmVisualizer(unittest.TestCase):
         self.assertEqual(frame.arm_rgb.dtype, np.uint8)
         self.assertEqual(frame.trajectory_yz[-1], (0.0, 0.1))
 
-    def test_default_so101_urdf_exists(self):
-        self.assertTrue(default_so101_urdf_path().exists())
-
-    def test_passes_so101_urdf_and_camera_controls_to_pybullet_config(self):
-        visualizer = ArmVisualizer(
-            env_cls=FakeEnv,
-            cfg_cls=FakeConfig,
-            step_size=0.1,
-            camera_yaw=120.0,
-            camera_pitch=-20.0,
-            camera_distance=1.4,
-            camera_target=(0.1, 0.2, 0.3),
-        )
+    def test_missing_default_so101_urdf_uses_kuka_fallback_model(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            missing_urdf = Path(temp_dir) / "missing.urdf"
+            with patch("arm_visualizer.default_so101_urdf_path", return_value=missing_urdf):
+                visualizer = ArmVisualizer(env_cls=FakeEnv, cfg_cls=FakeConfig, step_size=0.1)
 
         visualizer.reset()
         config = visualizer.env.config
 
-        self.assertEqual(config.urdf_path, str(default_so101_urdf_path()))
-        self.assertEqual(config.camera_yaw, 120.0)
-        self.assertEqual(config.camera_pitch, -20.0)
-        self.assertEqual(config.camera_distance, 1.4)
-        self.assertEqual(config.camera_target, (0.1, 0.2, 0.3))
-        self.assertEqual(config.arm_model, "SO-101")
+        self.assertIsNone(config.urdf_path)
+        self.assertEqual(config.arm_model, "KUKA iiwa")
+
+    def test_passes_so101_urdf_and_camera_controls_to_pybullet_config(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            urdf_path = Path(temp_dir) / "so101.urdf"
+            urdf_path.write_text("<robot name='so101'></robot>", encoding="utf-8")
+            visualizer = ArmVisualizer(
+                env_cls=FakeEnv,
+                cfg_cls=FakeConfig,
+                step_size=0.1,
+                urdf_path=urdf_path,
+                camera_yaw=120.0,
+                camera_pitch=-20.0,
+                camera_distance=1.4,
+                camera_target=(0.1, 0.2, 0.3),
+            )
+
+            visualizer.reset()
+            config = visualizer.env.config
+
+            self.assertEqual(config.urdf_path, str(urdf_path))
+            self.assertEqual(config.camera_yaw, 120.0)
+            self.assertEqual(config.camera_pitch, -20.0)
+            self.assertEqual(config.camera_distance, 1.4)
+            self.assertEqual(config.camera_target, (0.1, 0.2, 0.3))
+            self.assertEqual(config.arm_model, "SO-101")
 
     def test_fallback_without_env_still_tracks_actions(self):
         visualizer = ArmVisualizer(env_cls=FailingEnv, cfg_cls=FakeConfig, step_size=0.03)
@@ -130,6 +186,39 @@ class TestArmVisualizer(unittest.TestCase):
         self.assertEqual(frame.status["arm_mode"], "fallback")
         self.assertIn("step failed", frame.status["error"])
         self.assertIsNone(visualizer.env)
+
+    def test_real_pybullet_envs_keep_bodies_in_their_own_clients(self):
+        try:
+            import pybullet as pb
+        except ImportError:
+            self.skipTest("pybullet is not installed")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            first_urdf = temp_path / "first.urdf"
+            second_urdf = temp_path / "second.urdf"
+            _write_minimal_urdf(first_urdf, "first_robot")
+            _write_minimal_urdf(second_urdf, "second_robot")
+
+            first = ArmVisualizer(urdf_path=first_urdf)
+            second = ArmVisualizer(urdf_path=second_urdf)
+            self.addCleanup(first.close)
+            self.addCleanup(second.close)
+
+            first.reset()
+            second.reset()
+
+            def body_names(client_id):
+                names = []
+                for body_index in range(pb.getNumBodies(physicsClientId=client_id)):
+                    body_id = pb.getBodyUniqueId(body_index, physicsClientId=client_id)
+                    name = pb.getBodyInfo(body_id, physicsClientId=client_id)[1].decode("utf-8")
+                    if name not in {"", "plane"}:
+                        names.append(name)
+                return names
+
+            self.assertEqual(body_names(first.env._client), ["first_robot"])
+            self.assertEqual(body_names(second.env._client), ["second_robot"])
 
 
 if __name__ == "__main__":

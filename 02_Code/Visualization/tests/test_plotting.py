@@ -1,5 +1,8 @@
 import csv
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +20,33 @@ from matplotlib import pyplot as plt
 
 
 class TestPlotting(unittest.TestCase):
+    def test_plotting_sets_default_matplotlib_cache_dir_when_unset(self):
+        project_root = Path(__file__).resolve().parents[3]
+        env = os.environ.copy()
+        env.pop("MPLCONFIGDIR", None)
+        env["PYTHONPATH"] = str(project_root / "02_Code" / "Visualization")
+
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import os; "
+                    "os.environ.pop('MPLCONFIGDIR', None); "
+                    "import plotting; "
+                    "print(os.environ.get('MPLCONFIGDIR', ''))"
+                ),
+            ],
+            cwd=project_root,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+        self.assertTrue(result.stdout.strip().startswith("/tmp/"))
+        self.assertNotIn("not a writable directory", result.stderr)
+
     def test_eeg_figure_contains_axes(self):
         raw = np.zeros((3, 100), dtype=float)
         preprocessed = np.ones((3, 100), dtype=float)
