@@ -34,6 +34,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 from sklearn.model_selection import train_test_split
+from sklearn.metrics import cohen_kappa_score
 from scipy.signal import resample
 
 import matplotlib
@@ -41,23 +42,65 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 _ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(_ROOT))
+_HERE = Path(__file__).resolve().parent
+_UTILS = _ROOT / "Utils"
+for _path in (_ROOT, _HERE, _UTILS):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
 
 from CTNet_model import EEGTransformer
 from utils import calMetrics
-from scripts.physionet_loader import (
-    load_subject_4class_mne,
-    load_multiple_subjects_4class_mne,
-    preprocess_data,
-    MNE_AVAILABLE,
-)
+from ctnet_windowing import compute_ctnet_flatten, validate_epoch_window
+try:
+    from scripts.physionet_loader import (
+        load_subject_4class_mne,
+        load_multiple_subjects_4class_mne,
+        preprocess_data,
+        MNE_AVAILABLE,
+    )
+except ModuleNotFoundError:
+    from physionet_loader import (
+        load_subject_4class_mne,
+        load_multiple_subjects_4class_mne,
+        preprocess_data,
+        MNE_AVAILABLE,
+    )
 
 TARGET_SAMPLES = 1000
 DATASET_TYPE = 'P'
 N_CLASSES = 4
+MONITOR_CHOICES = ('val_loss', 'val_acc', 'val_kappa')
 
 # Known problematic subjects in PhysioNet EEGMMIDB
 SKIP_SUBJECTS = {88, 92, 100, 104}
+
+
+def _initial_monitor_best(monitor: str) -> float:
+    """Return the initial best value for a monitor metric."""
+    if monitor == 'val_loss':
+        return float('inf')
+    if monitor in ('val_acc', 'val_kappa'):
+        return -float('inf')
+    raise ValueError(f"Unsupported monitor: {monitor}")
+
+
+def _monitor_improved(
+    monitor: str,
+    current: float,
+    best: float,
+    min_delta: float = 1e-4,
+) -> bool:
+    """Whether the current metric improves over best for the selected monitor."""
+    if monitor == 'val_loss':
+        return current < best - min_delta
+    if monitor in ('val_acc', 'val_kappa'):
+        return current > best + min_delta
+    raise ValueError(f"Unsupported monitor: {monitor}")
+
+
+def _snapshot_state(model: torch.nn.Module) -> dict:
+    """Copy a model state dict to CPU for checkpointing."""
+    return {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
 
 
 def resample_epochs(data: np.ndarray, target_len: int = TARGET_SAMPLES) -> np.ndarray:
@@ -119,9 +162,13 @@ def interaug(data: np.ndarray, labels: np.ndarray, n_classes: int = N_CLASSES,
 def load_physionet_subjects(
     subjects: List[int],
     bandpass: bool = True,
+    tmin: float = -0.5,
+    tmax: float = 4.0,
+    target_samples: int = TARGET_SAMPLES,
     verbose: bool = True,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Load, filter, and resample PhysioNet data for multiple subjects."""
+    window_duration = validate_epoch_window(tmin, tmax)
     valid_subjects = [s for s in subjects if s not in SKIP_SUBJECTS]
     skipped = [s for s in subjects if s in SKIP_SUBJECTS]
 
@@ -131,6 +178,7 @@ def load_physionet_subjects(
     print(f"\n{'='*60}")
     print(f"Loading PhysioNet 4-class MI data")
     print(f"  Subjects: {len(valid_subjects)} / {len(subjects)} requested")
+    print(f"  Epoch window: {tmin:.2f}s to {tmax:.2f}s ({window_duration:.2f}s)")
     print(f"  Bandpass: {'8-30 Hz' if bandpass else 'off'}")
     print(f"{'='*60}")
 
@@ -140,7 +188,7 @@ def load_physionet_subjects(
         try:
             if verbose:
                 print(f"  Loading S{sub:03d}...", end=" ", flush=True)
-            d, l = load_subject_4class_mne(sub)
+            d, l = load_subject_4class_mne(sub, tmin=tmin, tmax=tmax)
             all_data.append(d)
             all_labels.append(l)
             all_sids.append(np.full(len(l), sub))
@@ -162,8 +210,8 @@ def load_physionet_subjects(
         data = preprocess_data(data)
 
     n_orig = data.shape[2]
-    print(f"  Resampling: {n_orig} -> {TARGET_SAMPLES} time points...")
-    data = resample_epochs(data, TARGET_SAMPLES)
+    print(f"  Resampling: {n_orig} -> {target_samples} time points...")
+    data = resample_epochs(data, target_samples)
 
     print(f"  Final shape: {data.shape}")
     unique, counts = np.unique(labels, return_counts=True)
@@ -176,7 +224,12 @@ def train_pool_mode(subjects: List[int], args, device: torch.device):
     """Pool all subjects, random 80/20 split, train one model."""
 
     data, labels, subject_ids = load_physionet_subjects(
-        subjects, bandpass=args.filter, verbose=True
+        subjects,
+        bandpass=args.filter,
+        tmin=args.tmin,
+        tmax=args.tmax,
+        target_samples=args.target_samples,
+        verbose=True,
     )
 
     X_train, X_test, y_train, y_test, sid_train, sid_test = train_test_split(
@@ -225,7 +278,12 @@ def train_loso_mode(subjects: List[int], args, device: torch.device):
     """Leave-One-Subject-Out cross-validation."""
 
     data, labels, subject_ids = load_physionet_subjects(
-        subjects, bandpass=args.filter, verbose=True
+        subjects,
+        bandpass=args.filter,
+        tmin=args.tmin,
+        tmax=args.tmax,
+        target_samples=args.target_samples,
+        verbose=True,
     )
 
     loaded_subs = sorted(set(subject_ids.tolist()))
@@ -294,14 +352,16 @@ def train_subject_mode(subjects: List[int], args, device: torch.device):
         print(f"{'='*60}")
 
         try:
-            sub_data, sub_labels = load_subject_4class_mne(sub)
+            sub_data, sub_labels = load_subject_4class_mne(
+                sub, tmin=args.tmin, tmax=args.tmax
+            )
         except Exception as e:
             print(f"  Failed: {e}")
             continue
 
         if args.filter:
             sub_data = preprocess_data(sub_data)
-        sub_data = resample_epochs(sub_data, TARGET_SAMPLES)
+        sub_data = resample_epochs(sub_data, args.target_samples)
 
         X_train, X_test, y_train, y_test = train_test_split(
             sub_data, sub_labels, test_size=0.2, stratify=sub_labels, random_state=42
@@ -392,19 +452,28 @@ def _train_loop(
         optimizer, T_0=50, T_mult=2, eta_min=args.lr * 0.01
     )
 
-    best_val_loss = float('inf')
-    best_val_acc = 0.0
+    best_monitor_value = _initial_monitor_best(args.monitor)
     best_state = None
     best_epoch = 0
+    best_val_loss = float('inf')
+    best_val_acc = 0.0
+    best_val_kappa = -float('inf')
+    best_loss_state = None
+    best_acc_state = None
+    best_kappa_state = None
+    best_loss_epoch = 0
+    best_acc_epoch = 0
+    best_kappa_epoch = 0
     epochs_no_improve = 0
 
     history = {
         'train_loss': [], 'val_loss': [],
         'train_acc': [], 'val_acc': [],
+        'val_kappa': [],
     }
 
     print(f"\n  Training: {args.epochs} epochs, patience={args.patience}, "
-          f"lr={args.lr}, augment={args.augment}")
+          f"lr={args.lr}, augment={args.augment}, monitor={args.monitor}")
     print(f"  Optimizer: AdamW (weight_decay=0.01)")
     print(f"  Scheduler: CosineAnnealingWarmRestarts (T_0=50, T_mult=2)")
     start_time = time.time()
@@ -460,6 +529,8 @@ def _train_loop(
         # --- Eval ---
         model.eval()
         val_loss, val_correct, val_total = 0.0, 0, 0
+        val_preds = []
+        val_targets = []
 
         with torch.no_grad():
             for batch_x, batch_y in test_loader:
@@ -471,9 +542,18 @@ def _train_loop(
                 preds = logits.argmax(dim=1)
                 val_correct += (preds == batch_y).sum().item()
                 val_total += batch_x.size(0)
+                val_preds.append(preds.detach().cpu().numpy())
+                val_targets.append(batch_y.detach().cpu().numpy())
 
         avg_val_loss = val_loss / max(val_total, 1)
         avg_val_acc = val_correct / max(val_total, 1)
+        if val_preds:
+            avg_val_kappa = cohen_kappa_score(
+                np.concatenate(val_targets),
+                np.concatenate(val_preds),
+            )
+        else:
+            avg_val_kappa = 0.0
 
         scheduler.step()
 
@@ -481,14 +561,41 @@ def _train_loop(
         history['val_loss'].append(avg_val_loss)
         history['train_acc'].append(avg_train_acc)
         history['val_acc'].append(avg_val_acc)
+        history['val_kappa'].append(avg_val_kappa)
 
-        # --- Early stopping based on val loss ---
-        improved = avg_val_loss < best_val_loss - 1e-4
-        if improved:
+        current_state = None
+        if _monitor_improved('val_loss', avg_val_loss, best_val_loss):
+            current_state = current_state or _snapshot_state(model)
             best_val_loss = avg_val_loss
+            best_loss_epoch = epoch
+            best_loss_state = current_state
+
+        if _monitor_improved('val_acc', avg_val_acc, best_val_acc):
+            current_state = current_state or _snapshot_state(model)
             best_val_acc = avg_val_acc
+            best_acc_epoch = epoch
+            best_acc_state = current_state
+
+        if _monitor_improved('val_kappa', avg_val_kappa, best_val_kappa):
+            current_state = current_state or _snapshot_state(model)
+            best_val_kappa = avg_val_kappa
+            best_kappa_epoch = epoch
+            best_kappa_state = current_state
+
+        monitor_values = {
+            'val_loss': avg_val_loss,
+            'val_acc': avg_val_acc,
+            'val_kappa': avg_val_kappa,
+        }
+        current_monitor_value = monitor_values[args.monitor]
+
+        # --- Early stopping based on selected validation monitor ---
+        improved = _monitor_improved(args.monitor, current_monitor_value, best_monitor_value)
+        if improved:
+            current_state = current_state or _snapshot_state(model)
+            best_monitor_value = current_monitor_value
             best_epoch = epoch
-            best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
+            best_state = current_state
             epochs_no_improve = 0
         else:
             epochs_no_improve += 1
@@ -503,12 +610,15 @@ def _train_loop(
             cur_lr = optimizer.param_groups[0]['lr']
             print(f"  [{label}] Ep {epoch+1:4d}/{args.epochs} | "
                   f"Train loss={avg_train_loss:.4f} acc={avg_train_acc:.4f} | "
-                  f"Val loss={avg_val_loss:.4f} acc={avg_val_acc:.4f} | "
-                  f"best={best_epoch+1}({best_val_acc:.4f}) lr={cur_lr:.6f}{marker}")
+                  f"Val loss={avg_val_loss:.4f} acc={avg_val_acc:.4f} "
+                  f"kappa={avg_val_kappa:.4f} | "
+                  f"best {args.monitor}=({best_monitor_value:.4f})@{best_epoch+1} "
+                  f"lr={cur_lr:.6f}{marker}")
 
         if epochs_no_improve >= args.patience:
             print(f"  Early stop at epoch {epoch+1} "
-                  f"(best: ep {best_epoch+1}, val_acc={best_val_acc:.4f})")
+                  f"(best {args.monitor}: ep {best_epoch+1}, "
+                  f"value={best_monitor_value:.4f})")
             break
 
         if device.type == "cuda":
@@ -517,12 +627,28 @@ def _train_loop(
     elapsed = time.time() - start_time
     print(f"  Training time: {datetime.timedelta(seconds=int(elapsed))}")
 
+    last_state = _snapshot_state(model)
+    torch.save(last_state, args.output_dir / "checkpoint_last.pth")
+    if best_loss_state is not None:
+        torch.save(best_loss_state, args.output_dir / "checkpoint_best_loss.pth")
+    if best_acc_state is not None:
+        torch.save(best_acc_state, args.output_dir / "checkpoint_best_acc.pth")
+    if best_kappa_state is not None:
+        torch.save(best_kappa_state, args.output_dir / "checkpoint_best_kappa.pth")
+
     if best_state is not None:
         model.load_state_dict(best_state)
         model = model.to(device)
 
     history['best_epoch'] = best_epoch
+    history['best_monitor'] = args.monitor
+    history['best_monitor_value'] = best_monitor_value
+    history['best_val_loss'] = best_val_loss
     history['best_val_acc'] = best_val_acc
+    history['best_val_kappa'] = best_val_kappa
+    history['best_loss_epoch'] = best_loss_epoch
+    history['best_acc_epoch'] = best_acc_epoch
+    history['best_kappa_epoch'] = best_kappa_epoch
 
     return model, history
 
@@ -536,8 +662,11 @@ def _save_model(model, path: Path, args, subjects, mean, std):
         'dataset': 'PhysioNet_EEGMMIDB',
         'dataset_type': DATASET_TYPE,
         'n_channels': 64,
-        'n_times': TARGET_SAMPLES,
+        'n_times': args.target_samples,
         'n_classes': N_CLASSES,
+        'tmin': args.tmin,
+        'tmax': args.tmax,
+        'window_duration': args.window_duration,
         'class_map': {'0': 'left', '1': 'right', '2': 'hands/up', '3': 'feet/down'},
         'heads': args.heads, 'depth': args.depth, 'emb_size': args.emb_size,
         'f1': args.f1, 'D': args.D, 'kernel_size': args.kernel_size,
@@ -550,6 +679,7 @@ def _save_model(model, path: Path, args, subjects, mean, std):
         'augment': args.augment,
         'n_aug': args.n_aug,
         'n_seg': args.n_seg,
+        'monitor': getattr(args, 'monitor', 'val_loss'),
     }
     with open(path.with_suffix('.json'), 'w') as f:
         json.dump(meta, f, indent=2)
@@ -762,6 +892,14 @@ def parse_args():
                    help="Apply 8-30 Hz bandpass (default: True)")
     p.add_argument("--no-filter", dest="filter", action="store_false")
 
+    g = p.add_argument_group("Data window")
+    g.add_argument("--tmin", type=float, default=-0.5,
+                   help="Epoch start relative to cue, in seconds (default: -0.5)")
+    g.add_argument("--tmax", type=float, default=4.0,
+                   help="Epoch end relative to cue, in seconds (default: 4.0)")
+    g.add_argument("--target-samples", type=int, default=TARGET_SAMPLES,
+                   help="Resampled time points per epoch (default: 1000)")
+
     g = p.add_argument_group("Model architecture")
     g.add_argument("--heads", type=int, default=2)
     g.add_argument("--depth", type=int, default=6)
@@ -771,7 +909,8 @@ def parse_args():
     g.add_argument("--kernel-size", type=int, default=64)
     g.add_argument("--pool1", type=int, default=8)
     g.add_argument("--pool2", type=int, default=8)
-    g.add_argument("--flatten", type=int, default=600)
+    g.add_argument("--flatten", type=int, default=None,
+                   help="Classifier flatten width. Default: infer from target samples and pooling.")
     g.add_argument("--dropout", type=float, default=0.3)
 
     g = p.add_argument_group("Training")
@@ -779,6 +918,8 @@ def parse_args():
     g.add_argument("--batch-size", type=int, default=128)
     g.add_argument("--lr", type=float, default=0.0005)
     g.add_argument("--patience", type=int, default=120)
+    g.add_argument("--monitor", choices=MONITOR_CHOICES, default="val_loss",
+                   help="Validation metric for early stopping/model selection (default: val_loss)")
     g.add_argument("--seed", type=int, default=42)
     g.add_argument("--augment", action="store_true", default=True,
                    help="Enable InterAug data augmentation (default: True)")
@@ -803,6 +944,18 @@ def main():
         print("MNE is required: pip install mne")
         sys.exit(1)
 
+    args.window_duration = validate_epoch_window(args.tmin, args.tmax)
+    if args.target_samples <= 0:
+        raise ValueError("--target-samples must be positive")
+    if args.flatten is None:
+        args.flatten = compute_ctnet_flatten(
+            args.target_samples,
+            f1=args.f1,
+            D=args.D,
+            pool1=args.pool1,
+            pool2=args.pool2,
+        )
+
     random.seed(args.seed)
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
@@ -821,6 +974,9 @@ def main():
     print(f"  Batch:     {args.batch_size}")
     print(f"  LR:        {args.lr}")
     print(f"  Patience:  {args.patience}")
+    print(f"  Monitor:   {args.monitor}")
+    print(f"  Window:    {args.tmin:.2f}s to {args.tmax:.2f}s "
+          f"({args.window_duration:.2f}s), {args.target_samples} samples")
     print(f"  Filter:    {'8-30 Hz' if args.filter else 'off'}")
     print(f"  Augment:   {args.augment} (n_aug={args.n_aug}, n_seg={args.n_seg})")
     print(f"  Output:    {args.output_dir}")

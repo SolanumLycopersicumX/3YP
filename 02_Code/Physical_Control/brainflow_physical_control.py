@@ -432,6 +432,7 @@ def run_brainflow_pattern(
     max_steps: int = 50,
     target_radius: float = 0.12,
     epoch_sec: float = 1.0,
+    stride_sec: Optional[float] = None,
 ) -> Tuple[List[StepRecord], Dict]:
     """
     使用 BrainFlow EEG 数据运行单个测试模式。
@@ -468,9 +469,15 @@ def run_brainflow_pattern(
                 break
 
             # --- BrainFlow: read & classify ---
-            epoch = eeg_stream.get_eeg_epoch_for_ctnet(
-                duration_sec=epoch_sec,
-            )
+            if stride_sec is not None:
+                epoch = eeg_stream.get_sliding_eeg_epoch_for_ctnet(
+                    window_sec=epoch_sec,
+                    stride_sec=stride_sec,
+                )
+            else:
+                epoch = eeg_stream.get_eeg_epoch_for_ctnet(
+                    duration_sec=epoch_sec,
+                )
             mi_class, probs = classifier.predict(epoch)
 
             # --- choose action ---
@@ -684,6 +691,8 @@ def parse_args():
                    help="OpenBCI 串口 (真实硬件时必需)")
     p.add_argument("--epoch-sec", type=float, default=1.0,
                    help="每步 EEG 采集时长 (秒, 较短→更快)")
+    p.add_argument("--stride-sec", type=float, default=None,
+                   help="重叠滑窗步长 (秒), 例如 --epoch-sec 4 --stride-sec 1")
 
     p.add_argument("--ctnet-model", type=str,
                    default=str(_ROOT / "A_heads_2_depth_6" / "model_1.pth"),
@@ -718,6 +727,8 @@ def main():
     print(f"  Mode:          {args.mode}")
     print(f"  Board:         {args.board}")
     print(f"  Epoch:         {args.epoch_sec}s")
+    if args.stride_sec is not None:
+        print(f"  Stride:        {args.stride_sec}s ({1.0 / args.stride_sec:.2f} Hz after warmup)")
     print(f"  CTNet model:   {args.ctnet_model}")
     print(f"  Step:          step_rad={args.step_rad}, norm_step={args.norm_step}")
     print(f"  Max steps:     {args.max_steps}")
@@ -730,7 +741,10 @@ def main():
     # 1. BrainFlow EEG 数据流
     # ----------------------------------------------------------------
     print("[1/4] 初始化 BrainFlow EEG 数据流...")
-    from scripts.openbci_stream import OpenBCIStream
+    try:
+        from scripts.openbci_stream import OpenBCIStream
+    except ModuleNotFoundError:
+        from openbci_stream import OpenBCIStream
 
     eeg_stream = OpenBCIStream(
         board_type=args.board,
@@ -817,6 +831,7 @@ def main():
                     max_steps=args.max_steps,
                     target_radius=args.target_radius,
                     epoch_sec=args.epoch_sec,
+                    stride_sec=args.stride_sec,
                 )
 
                 all_histories[name] = history
@@ -863,6 +878,7 @@ def main():
             "mode": args.mode,
             "board": args.board,
             "epoch_sec": args.epoch_sec,
+            "stride_sec": args.stride_sec,
             "norm_step": args.norm_step,
             "max_steps": args.max_steps,
             "soft_limit_margin": 0.0,

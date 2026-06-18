@@ -32,6 +32,8 @@ import numpy as np
 from brainflow.board_shim import BoardShim, BrainFlowInputParams, BoardIds
 from brainflow.data_filter import DataFilter, FilterTypes
 
+from eeg_stream_windowing import sliding_wait_seconds, validate_sliding_window
+
 
 # ============================================================================
 # 板卡类型映射
@@ -108,6 +110,7 @@ class OpenBCIStream:
         self._n_eeg = len(self._eeg_channels)
 
         self._is_streaming = False
+        self._sliding_epoch_initialized = False
 
         print(f"[OpenBCIStream] 初始化完成")
         print(f"  板卡类型: {board_type} (ID={self._board_id})")
@@ -142,6 +145,7 @@ class OpenBCIStream:
             self._board.prepare_session()
             self._board.start_stream()
             self._is_streaming = True
+            self._sliding_epoch_initialized = False
             print("[OpenBCIStream] ✓ 数据流已启动")
         except Exception as e:
             raise RuntimeError(f"启动数据流失败: {e}")
@@ -163,6 +167,7 @@ class OpenBCIStream:
         self,
         duration_sec: float = 4.0,
         apply_filter: bool = True,
+        wait_sec: Optional[float] = None,
     ) -> np.ndarray:
         """
         获取一段原始 EEG epoch
@@ -176,6 +181,8 @@ class OpenBCIStream:
             epoch 时长 (秒)
         apply_filter : bool
             是否应用带通滤波
+        wait_sec : float or None
+            读取前等待时间. None 保持原行为: 等待 duration_sec + 0.5s.
 
         Returns
         -------
@@ -188,7 +195,7 @@ class OpenBCIStream:
         needed_samples = int(duration_sec * self._sfreq)
 
         # 等待足够的数据
-        wait_time = duration_sec + 0.5  # 多等 0.5s 确保数据足够
+        wait_time = duration_sec + 0.5 if wait_sec is None else max(0.0, wait_sec)
         time.sleep(wait_time)
 
         # 读取数据
@@ -227,6 +234,47 @@ class OpenBCIStream:
 
         return eeg_data
 
+    def get_sliding_eeg_epoch_for_ctnet(
+        self,
+        window_sec: float = 4.0,
+        stride_sec: float = 1.0,
+        normalize: bool = True,
+    ) -> np.ndarray:
+        """
+        获取重叠滑窗 CTNet 输入.
+
+        第一次调用等待完整 window, 后续调用只等待 stride, 然后总是读取
+        BrainFlow 缓冲区中最新的 window_sec EEG 数据。典型设置:
+        window_sec=4.0, stride_sec=1.0, 即保留 4 秒上下文并以 1 Hz 更新。
+        """
+        window_sec, stride_sec = validate_sliding_window(window_sec, stride_sec)
+
+        try:
+            available_samples = int(self._board.get_board_data_count())
+        except Exception:
+            available_samples = 0
+
+        wait_sec = sliding_wait_seconds(
+            window_sec=window_sec,
+            stride_sec=stride_sec,
+            sampling_rate=self._sfreq,
+            available_samples=available_samples,
+            initialized=self._sliding_epoch_initialized,
+        )
+        self._sliding_epoch_initialized = True
+
+        raw_epoch = self.get_eeg_epoch(
+            duration_sec=window_sec,
+            apply_filter=True,
+            wait_sec=wait_sec,
+        )
+
+        return self._format_epoch_for_ctnet(
+            raw_epoch,
+            duration_sec=window_sec,
+            normalize=normalize,
+        )
+
     def get_eeg_epoch_for_ctnet(
         self,
         duration_sec: float = 4.0,
@@ -261,6 +309,19 @@ class OpenBCIStream:
             apply_filter=True,
         )
 
+        return self._format_epoch_for_ctnet(
+            raw_epoch,
+            duration_sec=duration_sec,
+            normalize=normalize,
+        )
+
+    def _format_epoch_for_ctnet(
+        self,
+        raw_epoch: np.ndarray,
+        duration_sec: float,
+        normalize: bool = True,
+    ) -> np.ndarray:
+        """Format raw EEG data as CTNet input tensor."""
         n_ch, n_samp = raw_epoch.shape
 
         # 重采样到目标采样率 (如果需要)

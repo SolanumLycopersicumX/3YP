@@ -7,7 +7,7 @@
 
 该仓库整理了我在曼彻斯特大学毕业设计期间独立完成的主要工作，主题是基于脑机接口（BCI）的机械臂控制系统。系统将基于 CTNet 的运动想象 EEG 分类、面向目标到达任务的强化学习控制，以及 SO-101 机械臂的仿真到实物部署流程整合在一起。
 
-仓库内容聚焦于我自己的代码、实验结果、训练模型和项目文档，并与原始 CTNet GitHub 项目分开维护。目前结果包括 PhysioNet 运动想象数据集上的 88.78% pooled accuracy、通道缩减与滤波消融实验，以及离线或仿真条件下的端到端评估。由于 NHS 伦理审批限制，真人被试硬件验证尚未完成。
+仓库内容聚焦于我自己的代码、实验结果、训练模型和项目文档，并与原始 CTNet GitHub 项目分开维护。目前结果包括 PhysioNet 运动想象数据集上的 56.54% 跨被试 pooled accuracy 和 88.78% 个体微调 accuracy、BCI IV-2a/IV-2b 当前 CTNet 补测结果、通道缩减与滤波消融实验，以及离线或仿真条件下的端到端评估。由于 NHS 伦理审批限制，真人被试硬件验证尚未完成。
 
 中文快速链接：
 - [项目索引](05_Documentation/PROJECT_INDEX.md)
@@ -21,7 +21,7 @@
 
 This repository contains the work I completed for my final-year project at The University of Manchester. The project develops a brain-computer interface (BCI) pipeline for robotic arm control by combining CTNet-based motor imagery EEG classification, reinforcement learning for target-reaching control, and simulation-to-real deployment on an SO-101 robotic arm.
 
-This repository is kept separate from the original CTNet GitHub project and focuses on my own code, experiments, trained models, and documentation. Current results include 88.78% pooled accuracy on the PhysioNet motor imagery dataset, channel-reduction and filtering ablation studies, and offline or simulation-based end-to-end evaluation. Due to NHS ethics approval constraints, hardware validation with human subjects has not yet been completed.
+This repository is kept separate from the original CTNet GitHub project and focuses on my own code, experiments, trained models, and documentation. Current results include 56.54% cross-subject pooled accuracy and 88.78% subject-specific fine-tuned accuracy on the PhysioNet motor imagery dataset, current CTNet reruns on BCI IV-2a/IV-2b, channel-reduction and filtering ablation studies, and offline or simulation-based end-to-end evaluation. Due to NHS ethics approval constraints, hardware validation with human subjects has not yet been completed.
 
 Quick links:
 - [Project Index](05_Documentation/PROJECT_INDEX.md)
@@ -117,14 +117,20 @@ English summary of key folders:
 English note: the following items summarise the parts of the project that I personally implemented, evaluated, or integrated, rather than the third-party reference material preserved elsewhere in the repository.
 
 ### 1. EEG分类 (基于原CTNet改进)
-- **PhysioNet数据集适配**: 109人跨被试预训练，达到88.78%准确率
+- **PhysioNet数据集适配**: 109人跨被试 pooled 模型达到56.54%准确率，个体微调后达到88.78%平均准确率
   English: I adapted the CTNet-style classifier to the 109-subject PhysioNet motor imagery dataset and used it for large-scale cross-subject and fine-tuning experiments.
 - **两阶段迁移学习**: 预训练+微调，提升32个百分点
   English: The workflow first pretrains on pooled data and then fine-tunes on individual subjects, recovering a large amount of subject-specific performance.
+- **BCI IV-2a/IV-2b 当前补测**: 当前 CTNet/EEGTransformer GPU rerun 达到78.09% (IV-2a) 和85.44% (IV-2b)
+  English: Current CTNet/EEGTransformer reruns reached 78.09% on BCI IV-2a and 85.44% on BCI IV-2b.
+- **ATCNet对照实验**: PhysioNet 10-subject 4s sanity setting 中 CTNet 达到35.00%，高于 ATCNet baselines 的29.44%/26.11%
+  English: In the PhysioNet 10-subject 4-second sanity setting, CTNet reached 35.00%, above ATCNet baselines at 29.44%/26.11%.
 - **通道消融研究**: 64→8通道，保持72.54%准确率，识别C3为关键通道
   English: This study identifies which electrodes remain most useful when moving toward an OpenBCI-compatible low-channel setup.
 - **滤波消融实验**: 证明8-30Hz带通滤波提升+18.44%准确率
   English: The default preprocessing choice is supported by an explicit ablation rather than by assumption.
+- **训练窗口与早停机制改进**: 支持 tmin/tmax/target-samples 配置，并可按 val_loss、val_acc 或 val_kappa 选择 best checkpoint
+  English: The training pipeline now supports configurable time windows and monitor-based checkpoint selection using validation loss, accuracy, or kappa.
 
 ### 2. 强化学习控制
 - **Transformer-based DQN**: 设计用于序列决策的DQN架构

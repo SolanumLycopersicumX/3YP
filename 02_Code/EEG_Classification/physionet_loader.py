@@ -16,10 +16,19 @@ PhysioNet EEG Motor Movement/Imagery Dataset 加载器
 from __future__ import annotations
 
 import argparse
+import os
+import tempfile
 import numpy as np
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import warnings
+
+# MNE imports numba-jitted helpers at module import time. In this environment
+# numba needs an explicit writable cache directory before MNE is imported.
+os.environ.setdefault(
+    "NUMBA_CACHE_DIR",
+    str(Path(tempfile.gettempdir()) / "3yp-numba-cache"),
+)
 
 # 尝试导入 MNE
 try:
@@ -611,4 +620,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

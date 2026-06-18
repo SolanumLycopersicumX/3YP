@@ -40,10 +40,127 @@
 | EEGTransformer FFN dim | 256 |
 | EEGTransformer patch size | 25 samples |
 | PhysioNet 统一采样长度 | 1000 |
+| CTNet/EEGTransformer BCI IV-2a 当前补测 | 78.09% ± 7.20% |
+| CTNet/EEGTransformer BCI IV-2b 当前补测 | 85.44% ± 9.45% |
+| ATCNet BCI IV-2a 文献结果 | 80.5% |
+| ATCNet PhysioNet 10-sub 4s minimal baseline | 29.44% pooled accuracy |
+| ATCNet PhysioNet 10-sub 4s full-core baseline | 26.11% pooled accuracy |
+| CTNet PhysioNet 10-sub 4s 当前补测 | 35.00% pooled accuracy（`--monitor val_acc`）；33.33%（默认 `val_loss`） |
+| CTNet PhysioNet 主线结果 | 56.54% cross-subject；88.78% subject fine-tuning |
 | SO-101 结构 | 5 个机械臂关节 + 1 个夹爪舵机 |
 | 项目里的实际控制抽象 | 2D 末端运动 |
 | 主要控制关节 | `shoulder_pan` 控左右，`wrist_flex` 控上下 |
 | 串口波特率 | 1,000,000 |
+
+## 1.1 各模块输入输出参数总表
+
+### 符号约定
+
+| 符号 | 含义 | 常用值 |
+|---|---|---|
+| `B` | batch size | EEG 训练常见 32 / 64；RL 训练常见 64 |
+| `C` | EEG channel 数 | BCI IV-2a: 22；BCI IV-2b: 3；PhysioNet: 64；reduced OpenBCI-oriented: 8 |
+| `T` | EEG 时间采样点 | 通常 resample / crop 到 1000 |
+| `seq_len` | RL 状态序列长度 | 标准 DQN: 1；smooth 8-direction: 10 |
+| `state_dim` | 单步 RL 状态维度 | base: 5；EEG-aware: 7 |
+| `action_dim` | 离散动作数量 | 4-direction: 4；8-direction: 8 |
+
+### EEG 分类链路
+
+| 模块 | 输入 | 关键参数 | 输出 | 说明 |
+|---|---|---|---|---|
+| EEG epoch loader / preprocessing | raw EEG + event cue | bandpass 8-30 Hz；去掉 rest trial；统一长度 `T=1000` | EEG tensor `[B, 1, C, 1000]`，label `[B]` | label 来自 event cue，不是从 EEG 数值阈值切出来 |
+| PhysioNet 4-class EEGTransformer | `[B, 1, 64, 1000]` 或 `[B, 64, 1000]` | `d_model=64`，`n_heads=8`，`n_layers=2`，`d_ff=256`，`patch_size=25`，`dropout=0.1` | logits `[B, 4]` | `patch_size=25` 时 `seq_len=1000/25=40`，Transformer token shape 是 `[B, 40, 64]` |
+| CTNet / report variant | `[B, 1, C, 1000]` | `database_type=A/B/P` 决定 class/channel；常用 `emb_size=40`，`depth=6`，`flatten=600` | `features` + logits `[B, n_classes]` | `A: 4 classes, 22 channels`；`B: 2 classes, 3 channels`；`P: 4 classes, 64 channels` |
+| softmax / prediction | logits `[B, n_classes]` | `softmax(dim=1)` | `probs [B, n_classes]`，`pred [B]`，`confidence [B]` | `pred = argmax(probs)`；`confidence = max(probs)` |
+
+### EEG 到控制意图
+
+| 输入 | 映射后输出 | 说明 |
+|---|---|---|
+| EEG class `0` | `left` | 通常对应 left-hand imagery |
+| EEG class `1` | `right` | 通常对应 right-hand imagery |
+| EEG class `2` | `up` 或 `down` | 取决于具体数据集和脚本；PhysioNet 复习时可按 `hands/up` 理解 |
+| EEG class `3` | `down` 或 `up` | 取决于具体数据集和脚本；实时控制脚本里用显式 `MI_TO_ACTION` 做映射 |
+
+注意：面试中先讲高层抽象即可：EEGTransformer 输出离散意图类别，控制模块再把类别映射成动作建议。不要说 EEGTransformer 直接输出机械臂坐标、关节角或 motor ticks。
+
+### RL / DQN 控制链路
+
+| 模块 | 输入 | 关键参数 | 输出 | 说明 |
+|---|---|---|---|---|
+| base RL environment | action scalar `a` | `step_size=0.05`，workspace 每轴 `[-1, 1]`，`target_radius=0.1`，`max_steps=100` | next state `[5]`，reward scalar，done，info | state 是 `[y, z, target_y, target_z, distance]` |
+| EEG-aware environment | base state `[5]` + EEG prediction/confidence | `eeg_pred` scalar，`confidence` scalar | augmented state `[7]` | state 是 `[y, z, target_y, target_z, distance, eeg_pred, confidence]` |
+| CNN+LSTM DQN | `[B, seq_len, state_dim]` | `conv_channels=64`，`lstm_hidden=128`，`fc_hidden=128` | Q-values `[B, action_dim]` | 旧版 Q-network，对比 Transformer DQN 用 |
+| Transformer DQN | `[B, seq_len, state_dim]` | `d_model=64`，`n_heads=4`，`n_layers=2`，`d_ff=256`，`dropout=0.1` | Q-values `[B, action_dim]` | 标准实验常用 `[B, 1, 5] -> [B, 4]`，EEG-aware 是 `[B, 1, 7] -> [B, 4/8]` |
+| Light Transformer DQN | `[B, seq_len, state_dim]` | `d_model=32`，`n_heads=2`，single attention block | Q-values `[B, action_dim]` | 参数更少，用于轻量部署对比 |
+| smooth 8-direction Transformer | `[B, 10, 5]` | `seq_len=10`，`action_dim=8`，`target_radius=0.15` | Q-values `[B, 8]` | 用历史状态序列提升动作平滑性 |
+| action selection | Q-values `[action_dim]` | evaluation: greedy；training: epsilon-greedy | action id scalar | `action = argmax_a Q(s,a)` |
+
+### Replay buffer / 训练参数
+
+| 项目 | 形状或数值 | 说明 |
+|---|---|---|
+| 单条 state | `[1, state_dim]` | `seq_len=1` 时仍保留序列维 |
+| batch states | `[B, 1, state_dim]` | 输入给 DQN / Transformer DQN |
+| action | scalar int | 范围是 `[0, action_dim-1]` |
+| reward | scalar float | 到达奖励、距离变化奖励、步数惩罚等组合 |
+| next_state | `[1, state_dim]` | 下一个 observation |
+| done | scalar float / bool | 到达目标或 episode 超时 |
+| replay buffer size | `100000` | 常用容量 |
+| min buffer | `1000` | 开始训练前的最小经验数 |
+| batch size | `64` | RL 训练常用 |
+| gamma | `0.99` | 折扣因子 |
+| tau | `0.005` | soft target update 系数，部分训练脚本使用 |
+| learning rate | `1e-3` | DQN 训练常用 |
+
+### 动作空间
+
+| action id | 4-direction 语义 | 8-direction vector |
+|---|---|---|
+| `0` | left | `(-1.0, 0.0)` |
+| `1` | right | `(1.0, 0.0)` |
+| `2` | up | `(0.0, 1.0)` |
+| `3` | down | `(0.0, -1.0)` |
+| `4` | N/A | `(-0.707, 0.707)` up_left |
+| `5` | N/A | `(0.707, 0.707)` up_right |
+| `6` | N/A | `(-0.707, -0.707)` down_left |
+| `7` | N/A | `(0.707, -0.707)` down_right |
+
+4-direction 训练脚本里有些实现用 `0=left(+y), 1=right(-y)` 的坐标约定；8-direction 脚本通常按上表使用标准方向向量。答辩时重点说动作是离散语义，具体坐标正负由环境坐标系定义。
+
+### 实时 / 物理控制接口
+
+| 模块 | 输入 | 关键参数 | 输出 | 说明 |
+|---|---|---|---|---|
+| BrainFlow / OpenBCI streaming | board stream | `epoch_duration=4.0 s`；board 可为 `synthetic/cyton/cyton_daisy/ganglion` | EEG epoch | 当前验证主要是 synthetic-board / interface-level validation |
+| realtime EEG classifier | EEG epoch `[1, 1, C, T]` | CTNet model path | MI class + confidence | 分类结果作为 high-level intent cue |
+| RL realtime policy | state `[1, seq_len, state_dim]` | RL model path；可选 `--use-rl` | action id | 不用 RL 时可直接用 MI-to-action mapping |
+| normalized controller | action id | `norm_step=0.15` | normalized `(dy, dz)` | 用于软件层轨迹更新 |
+| SO-101 serial controller | action id / joint delta | `step_rad=0.50`，`velocity=100`，baud `1000000` | servo / joint command | 主要控制 `shoulder_pan` 左右和 `wrist_flex` 上下 |
+
+## 1.2 答辩后新增可展示改进
+
+面试中可以主动说这三点，尤其是第一点：
+
+1. **补做 ATCNet baseline，对照验证 CTNet 选择。**
+   我重新补测了当前 CTNet/EEGTransformer 在 BCI IV-2a 和 IV-2b 上的结果：IV-2a 为 78.09% ± 7.20%，接近但没有超过 ATCNet 文献 80.5%；IV-2b 为 85.44% ± 9.45%，高于旧材料中的 82.87%。另外我实现了 PyTorch ATCNet 风格 baseline：EEGNet-style convolutional embedding -> 多个 shifted temporal windows -> attention block -> TCN encoder -> window logits fusion。PhysioNet 10-subject 4s sanity run 中，当前 CTNet pooled accuracy 为 35.00%，高于 minimal ATCNet 的 29.44% 和 full-core ATCNet 的 26.11%。这个结果说明我没有盲目追新架构，而是用同项目数据验证模型选择；对 PhysioNet 这个任务，经过适配、预训练和 fine-tuning 的 CTNet 更适合作为主干。
+
+2. **把 CTNet 训练窗口参数化。**
+   `train_physionet_ctnet.py` 增加 `--tmin`、`--tmax`、`--target-samples`，并用 `compute_ctnet_flatten()` 根据时间长度自动计算 classifier flatten width。这样可以系统比较 2s / 3s / 4s EEG window，而不是把 4s 和 1000 samples 写死。
+
+3. **把 early stopping 改成可解释的 model-selection 策略。**
+   `train_physionet_ctnet.py` 新增 `--monitor val_loss|val_acc|val_kappa`，并同时保存 `checkpoint_best_loss.pth`、`checkpoint_best_acc.pth`、`checkpoint_best_kappa.pth` 和 `checkpoint_last.pth`。在 PhysioNet 10-subject 4s sanity run 中，默认 `val_loss` 选择得到 33.33%，而 `val_acc` monitor 选择得到 35.00%。这说明早停不是绝对正确，关键是让 monitor 和最终目标一致。
+
+4. **把 realtime EEG path 改成可重叠滑窗。**
+   `openbci_stream.py`、`realtime_eeg_control.py` 和 `brainflow_physical_control.py` 增加 `window_sec / stride_sec` 逻辑。典型配置可以是 `window_sec=4.0, stride_sec=1.0`，即保留 4s 上下文，但每 1s 更新一次控制输出，面向实际控制延迟更合理。
+
+5. **增强工程展示路径。**
+   新增/完善 dashboard、BrainFlow synthetic stream、SO-101 串口接口和可视化测试，让面试时可以讲清楚 raw EEG -> preprocessing -> CTNet prediction -> action mapping -> arm trajectory 的完整链路。
+
+可以背这一句：
+
+> I re-ran the current CTNet on BCI IV-2a and IV-2b. On IV-2a it got 78.09%, close to but still below the ATCNet literature result of 80.5%; on IV-2b it improved to 85.44%. I also added ATCNet as a modern PhysioNet baseline after the viva, where CTNet reached 35.00% in a 10-subject 4s sanity setting versus ATCNet at 29.44%/26.11%. I also made early stopping monitor-based, so model selection can follow validation loss, accuracy, or kappa depending on the objective.
 
 ## 2. 系统架构问题
 
@@ -703,6 +820,7 @@ EEGTransformer prediction
 
 包括：
 
+- CTNet vs ATCNet baseline on PhysioNet。
 - CNN+LSTM vs LightTransformer vs Transformer DQN。
 - 4 方向 vs 8 方向。
 - fixed step vs adaptive step。
@@ -714,6 +832,68 @@ EEGTransformer prediction
 ### Q: 为什么需要 ablation？
 
 为了说明性能不是偶然来的，而是由模型结构、动作空间、状态设计、奖励设计等因素共同影响。
+
+### Q: 为什么要强调 ATCNet 对照实验？
+
+因为 ATCNet 是一个现代 EEG attention/TCN 架构，面试官可能会问为什么不用更新的模型。我答辩后补做了 ATCNet baseline，目的就是验证“更复杂的模型是否真的更适合我的数据和控制链路”。
+
+项目里的 ATCNet baseline 结构是：
+
+```text
+EEG epoch
+-> EEGNet-style convolutional embedding
+-> shifted temporal windows
+-> attention block
+-> TCN encoder
+-> window-level logits fusion
+```
+
+PhysioNet 10-subject 4s pooled sanity run 的结果：
+
+| 模型 | 设置 | pooled accuracy |
+|---|---|---:|
+| Current CTNet rerun (`--monitor val_acc`) | 64ch, 4 classes, 4s, 10 subjects | 35.00% |
+| ATCNet minimal PyTorch baseline | 64ch, 4 classes, 4s, 10 subjects | 29.44% |
+| ATCNet full-core baseline | 64ch, 4 classes, 4s, 10 subjects | 26.11% |
+| CTNet main pipeline | PhysioNet cross-subject / fine-tuning evidence | 56.54% / 88.78% |
+
+BCI IV-2a 上的同数据集语境：
+
+| 模型 | 设置 | accuracy |
+|---|---|---:|
+| ATCNet literature | BCI IV-2a, 22ch, 4 classes | 80.5% |
+| Current CTNet rerun | BCI IV-2a, 22ch, 4 classes, 9 subjects | 78.09% ± 7.20% |
+
+注意说法要稳：
+
+> 这不是泛化地否定 ATCNet。IV-2a 上 ATCNet 文献结果仍略高；但当前 CTNet 补测已经接近这一结果，并且在我的 PhysioNet 10-subject 4s sanity 设置下，CTNet 的 35.00% 高于两个 ATCNet baseline 的 29.44%/26.11%。因此我保留 CTNet 作为主模型，是实验驱动的选择，而不是盲目追逐更复杂的新架构。
+
+### Q: 如果面试官问“ATCNet 论文里很强，为什么你这里不强？”
+
+可以答：
+
+> 我理解 ATCNet 在 BCI Competition 设置上很强；在 IV-2a 上，ATCNet 文献是 80.5%，我当前 CTNet 补测是 78.09%，所以我不会说自己超过 ATCNet。我的重点是：模型性能和数据协议高度相关。我的 PhysioNet 设置涉及 64 通道、4 类、跨被试/少样本 fine-tuning、不同事件结构和窗口化方式；在 10-subject 4s sanity run 里，CTNet 是 35.00%，高于 ATCNet 的 29.44%/26.11%。所以这个结果说明的是：在我的工程约束下，CTNet 是更可靠的主干，而不是所有任务上 ATCNet 都不行。
+
+### Q: 为什么把 early stopping 做成 monitor-based？
+
+因为 early stopping 只是模型选择规则，不是保证最优的定理。如果监控的是 validation loss，它可能选到概率校准更好的模型，但不一定选到分类准确率、kappa 或下游到达率最高的模型。
+
+项目里我把 `train_physionet_ctnet.py` 改成：
+
+```text
+--monitor val_loss | val_acc | val_kappa
+```
+
+并同时保存：
+
+- `checkpoint_best_loss.pth`
+- `checkpoint_best_acc.pth`
+- `checkpoint_best_kappa.pth`
+- `checkpoint_last.pth`
+
+PhysioNet 10-subject 4s sanity run 中，默认 `val_loss` 选择得到 33.33%，而 `val_acc` monitor 选择得到 35.00%。面试中可以这样说：
+
+> 我不是简单反对 early stopping，而是把它从固定规则改成可配置的 model-selection strategy。分类实验可以按 accuracy 或 kappa 选 checkpoint；如果是闭环控制系统，最终还应该按 validation reach rate 和路径稳定性选模型。
 
 ## 10. 数据集问题
 
@@ -1086,4 +1266,3 @@ EEG epoch
 可以答：
 
 > 这个项目虽然输入是 EEG，但系统结构和 embodied AI 很接近：感知模块提供高层语义或意图，低层 policy 根据环境反馈执行动作。未来如果把 EEG cue 换成 vision-language cue，或者把离散 DQN 换成连续控制 policy，就可以扩展到更复杂的 robot learning 或 dexterous manipulation。
-

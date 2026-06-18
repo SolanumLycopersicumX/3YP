@@ -1,0 +1,269 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=17mm]{geometry}
+\usepackage{fontspec}
+\usepackage{xeCJK}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{longtable}
+\usepackage{hyperref}
+\setmainfont{Noto Sans CJK SC}
+\setCJKmainfont{Noto Sans CJK SC}
+\hypersetup{colorlinks=true,linkcolor=black,urlcolor=blue}
+\definecolor{uomPurple}{HTML}{660099}
+\definecolor{lightPanel}{HTML}{F7F7F7}
+\definecolor{warnPanel}{HTML}{FFF7D6}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\setlist[itemize]{leftmargin=*,itemsep=2pt,topsep=2pt}
+\begin{document}
+\begin{center}
+{\Large\bfseries 脑机接口算法工程师面试项目讲稿与 Q\&A}\\
+\vspace{2mm}
+{面向脑机接口的闭环控制系统：基于深度学习与强化学习}\\
+\vspace{1mm}
+{徐正 | 运动想象 EEG 解码与机械臂控制}
+\end{center}
+
+\section*{时间摘要}
+建议口述控制在 10 到 12 分钟内。第 1 页和第 2 页快速进入主题；技术重点放在 EEGTransformer、迁移微调、8 通道部署、DQN 闭环控制和端到端结果。面试时无需完全按毕业答辩节奏讲，可以把第 16 页直接落到岗位匹配。
+
+\begin{longtable}{p{12mm}p{42mm}p{18mm}p{83mm}}
+\textbf{页码} & \textbf{标题} & \textbf{目标} & \textbf{讲述重点}\\\hline
+1 & 标题 & 0:12 & 开场先强调系统视角：神经电生理信号表征不是终点，最终目标是稳定下游控制。\\
+2 & 本次介绍重点 & 0:35 & 不要逐条读 PPT，给面试官一条路线图；技术追问可以落到张量维度和模块边界。\\
+3 & 项目目标与问题定义 & 0:55 & 如果被追问最终指标，回答控制成功率和系统稳定性比单点离线准确率更关键。\\
+4 & 背景：运动想象 BCI & 0:45 & 关键词：MI、Mu/Beta、ERD/ERS、单试次噪声、类别到控制证据、闭环纠错。\\
+5 & 相关工作：方法缺口 & 0:55 & 不要声称分类 SOTA；讲清 CSP/FBCSP、CNN、Conformer/ATCNet、RL 各自做了什么，再落到系统缺口。\\
+6 & 数据集与方法选择 & 1:00 & 数据集选择是覆盖关键场景，不是追求数量最多；IV-2b 只有两类，因此不用作四方向控制映射。\\
+7 & 系统总体架构 & 1:00 & 硬件边界要说清楚：BrainFlow/OpenBCI 和 SO-101 做了软件接口验证，不是已完成真人实时闭环；模块通信就是 tensor、类别/置信度、state vector、action id。\\
+8 & 预处理与消融证据 & 1:00 & 表述边界：ICA 在本项目有限测试中收益不稳定，不是说 ICA 对所有 EEG 场景都没用。\\
+9 & EEGTransformer 设计 & 0:50 & CNN 负责空间和局部时序结构，Transformer 负责 trial 内长程上下文；面试可补充输入 [B,1,C,1000]、输出 [B,n\_classes]。\\
+10 & 训练与迁移学习 & 0:50 & 可对齐岗位里的预训练与下游迁移：监督预训练加个体微调；训练工程上强调可复现、可追溯、metric-aligned model selection。epoch 是上限，best checkpoint 由验证集指标选择。\\
+11 & 分类结果与模型复核 & 1:00 & 被挑战时的最好回答：IV-2a 上 ATCNet 文献 80.5\%，当前 CTNet 补测 78.09\%，说明 CTNet 接近但没有超过 ATCNet；PhysioNet 10人4秒 sanity run 中 CTNet 35.00\% 高于 ATCNet 29.44\%/26.11\%，说明我保留 CTNet 是实验驱动的模型选择。\\
+12 & 面向 OpenBCI 的通道压缩 & 1:00 & 边界：这是 offline 8-channel evidence，不是 native live hardware validation。\\
+13 & 机械臂控制与强化学习方法 & 1:00 & 定量 RL 结果来自仿真到达任务，不是实体真人 EEG 闭环；要能背出 state 5/7 维、action 4/8 维、Q-value 输出。\\
+14 & 强化学习结果 & 1:00 & 完整 Transformer 是最好结果，Light Transformer 是工程折中；RL batch 是 replay mini-batch，不是 EEG trial batch。\\
+15 & 端到端结果 & 1:00 & 这一页容易被问，要精确区分训练速度和最终到达率；EEG 传的是 evidence，不是 actuator command。\\
+16 & 结论、边界与岗位匹配 & 1:00 & 结尾体现技术自信，同时诚实说明验证边界；参数、vector 维度和模块通信放到下一页速查。\\
+17 & 面试追问速查：参数与接口 & 1:00 & 这一页不要塞进结论页；作为追问速查页，先讲维度，再讲传输内容，最后讲 early stopping 取舍。\\
+\end{longtable}
+\newpage
+\section*{逐页中文讲稿}
+\subsection*{第 1 页：标题（0:12）}
+您好，我的项目是基于深度学习与强化学习的脑机接口闭环控制系统。它不是单纯的 EEG 分类项目，而是把运动想象 EEG 解码、个体微调、低通道部署和闭环强化学习控制串起来的系统工程。面试里我会把链路讲清楚：EEG epoch 进入分类器，输出类别和置信度，再作为 DQN 状态的一部分，最后输出离散动作去驱动仿真机械臂。
+
+\textbf{应答提示：} 开场先强调系统视角：神经电生理信号表征不是终点，最终目标是稳定下游控制。
+
+\subsection*{第 2 页：本次介绍重点（0:35）}
+我会按六个问题介绍：第一，MI-BCI 机械臂控制为什么难；第二，数据集和实验设计如何选择；第三，EEGTransformer 如何做时空表征学习；第四，为什么要做面向 OpenBCI 的 8 通道压缩；第五，DQN 如何把有噪声的 EEG 预测放进闭环控制；最后说明结果、边界和下一步如何对齐脑机接口算法岗位。如果面试官追问，我会直接展开参数、输入输出、batch size、epoch 和模块通信。
+
+\textbf{应答提示：} 不要逐条读 PPT，给面试官一条路线图；技术追问可以落到张量维度和模块边界。
+
+\subsection*{第 3 页：项目目标与问题定义（0:55）}
+项目目标是用深度学习和强化学习把运动想象 EEG 转成机械臂控制指令。难点不只是分类准确率，而是三个连接在一起的问题：EEG 跨人、跨会话非平稳；开环控制会把一次分类错误直接变成错误动作；很多高性能结果依赖 64 通道实验室设备，和真实低通道部署有差距。所以我把它定义为感知、决策、执行一体化的问题。工程接口上，感知模块输出 class id 和 confidence，决策模块接收 5 维或 7 维 state，执行模块接收 action id。
+
+\textbf{应答提示：} 如果被追问最终指标，回答控制成功率和系统稳定性比单点离线准确率更关键。
+
+\subsection*{第 4 页：背景：运动想象 BCI（0:45）}
+运动想象是用户想象动作但不真正运动。EEG 中主要关注感觉运动皮层的 Mu 和 Beta 节律，通常是 8 到 30 Hz。基础流程是采集 EEG、提取模式、分类想象动作，再映射成控制指令。BCI IV-2a 和 PhysioNet 是 4 类任务，可以对应左手、右手、双手、双脚等想象类别；控制里再把类别作为 noisy evidence，而不是硬编码成唯一动作。问题在于单试次 EEG 噪声很大，所以机械臂不能盲目执行每个标签，而要依赖反馈和纠错。
+
+\textbf{应答提示：} 关键词：MI、Mu/Beta、ERD/ERS、单试次噪声、类别到控制证据、闭环纠错。
+
+\subsection*{第 5 页：相关工作：方法缺口（0:55）}
+传统 CSP/FBCSP 本质上利用不同运动想象类别的协方差差异学习空间滤波器，所以可解释性强，但对电极位置、跨会话漂移和协方差分布变化比较敏感。EEGNet 或普通 CNN 能用紧凑卷积学习时空特征，参数量较小，适合 EEG 小数据；EEG-Conformer 和 ATCNet 进一步引入 attention、TCN 或多尺度时序建模，离线解码通常更强。但这些方法很多仍停在 trial-level decoding，也就是分类器输出就是终点。EEG 中的 RL 也常用于特征选择、通道选择或自适应分类策略，较少把 noisy EEG evidence 接到机械臂执行器的闭环控制里。我的方法缺口不是宣称分类 SOTA，而是把 EEG 解码、低通道部署和机器人控制放在同一条链路中验证，并让控制器在分类错误后依靠状态反馈恢复。
+
+\textbf{应答提示：} 不要声称分类 SOTA；讲清 CSP/FBCSP、CNN、Conformer/ATCNet、RL 各自做了什么，再落到系统缺口。
+
+\subsection*{第 6 页：数据集与方法选择（1:00）}
+我选择三个公开 MI 数据集，因为它们覆盖不同部署压力。BCI IV-2a 是 22 通道 4 类标准基准，模型输入是 [B, 1, 22, 1000]；BCI IV-2b 是 3 通道 2 类压力测试，输入是 [B, 1, 3, 1000]；PhysioNet 有 109 名被试和 64 通道，4 秒窗口输入是 [B, 1, 64, 1000]，适合做跨被试预训练、个体微调和通道压缩。没有把所有数据集混起来，是因为通道、类别、采样率和协议差异很大，直接合并会让比较不清楚。
+
+\textbf{应答提示：} 数据集选择是覆盖关键场景，不是追求数量最多；IV-2b 只有两类，因此不用作四方向控制映射。
+
+\subsection*{第 7 页：系统总体架构（1:00）}
+系统分四步：首先对 EEG 做滤波、分段、归一化，模块输出是 [B, 1, C, 1000] 的 epoch tensor；第二，分类器输出 logits [B, n\_classes]、softmax probability、predicted class id 和 confidence；第三，DQN 接收机械臂状态、目标信息以及可选 EEG 证据，基础 state 是 5 维，EEG-aware state 是 7 维；第四，DQN 输出 Q-values [B, action\_dim]，再选 action id 驱动仿真环境或软件接口。核心设计是 EEG 类别只是有噪声的观测证据，不是最终动作。
+
+\textbf{应答提示：} 硬件边界要说清楚：BrainFlow/OpenBCI 和 SO-101 做了软件接口验证，不是已完成真人实时闭环；模块通信就是 tensor、类别/置信度、state vector、action id。
+
+\subsection*{第 8 页：预处理与消融证据（1:00）}
+最终预处理方案刻意保持简单：标准加载、8 到 30 Hz 带通滤波、按 trial 或滑窗分段、重采样到固定长度、只用训练集统计量归一化，避免把验证或测试分布泄漏进训练。消融结果支持这个选择：带通滤波在 5 名 PhysioNet 被试微调测试中平均提升 18.44 个百分点；ICA 在 3 名 BCI IV-2a 被试上平均只提升 1.51 个百分点，并且不稳定。因此我把 ICA 作为测试结果报告，但主流程不依赖它。
+
+\textbf{应答提示：} 表述边界：ICA 在本项目有限测试中收益不稳定，不是说 ICA 对所有 EEG 场景都没用。
+
+\subsection*{第 9 页：EEGTransformer 设计（0:50）}
+EEGTransformer 结合了两种归纳偏置。CNN 前端学习局部时间滤波和跨电极的空间滤波，适合 EEG 信号；Transformer 编码器建模运动想象 trial 内较长时间范围的关系，例如 cue 后活动、持续 ERD 以及恢复过程。在主 PhysioNet 配置中，输入是 64 通道乘 1000 采样点，经过池化后变成 15 个 token，再做 4 类分类。输出不是直接给机械臂，而是先形成 logits 和概率分布，后续只传 class id 与 confidence 给 DQN。
+
+\textbf{应答提示：} CNN 负责空间和局部时序结构，Transformer 负责 trial 内长程上下文；面试可补充输入 [B,1,C,1000]、输出 [B,n\_classes]。
+
+\subsection*{第 10 页：训练与迁移学习（0:50）}
+跨被试泛化是 EEG 的关键弱点。PhysioNet 跨被试 pooled 模型精度是 56.54\%，说明单一通用模型不能完全解决个体差异；个体微调后平均达到 88.78\%。答辩后我还把训练窗口和模型选择做成可配置：窗口可以通过 tmin、tmax、target-samples 控制，early stopping 可以按 val\_loss、val\_acc 或 val\_kappa 选择，并保留 best-loss、best-acc、best-kappa 和 last checkpoint。补测里 BCI IV-2a/2b 用 batch size 64、100 epochs、lr 0.001；PhysioNet 10-subject sanity run 用 batch size 128、100 epochs、patience 30、lr 0.0005。在 10-subject 4s sanity run 中，默认 val\_loss 选择得到 33.33\%，而 val\_acc monitor 选择得到 35.00\%。
+
+\textbf{应答提示：} 可对齐岗位里的预训练与下游迁移：监督预训练加个体微调；训练工程上强调可复现、可追溯、metric-aligned model selection。epoch 是上限，best checkpoint 由验证集指标选择。
+
+\subsection*{第 11 页：分类结果与模型复核（1:00）}
+我重新补测了当前 CTNet/EEGTransformer 在 BCI IV-2a 和 IV-2b 上的结果：IV-2a 是 78.09\% ± 7.20\%，比原报告中的 73.80\% 更高；IV-2b 是 85.44\% ± 9.45\%，也高于旧材料中的 82.87\%。ATCNet 文献结果 80.5\% 是 IV-2a，因此可以和我的 IV-2a 78.09\% 放在同一数据集语境下讨论，但它仍比我的补测结果高 2.41 个百分点，所以我不会声称 IV-2a SOTA。PhysioNet 10-subject 4s sanity run 中，CTNet 在 val\_acc monitor 下达到 35.00\%，高于 ATCNet baseline 的 29.44\%/26.11\%。这里的关键是把数据集、窗口、被试数和 model-selection metric 分清楚，避免把不同协议结果混成一个排行榜。
+
+\textbf{应答提示：} 被挑战时的最好回答：IV-2a 上 ATCNet 文献 80.5\%，当前 CTNet 补测 78.09\%，说明 CTNet 接近但没有超过 ATCNet；PhysioNet 10人4秒 sanity run 中 CTNet 35.00\% 高于 ATCNet 29.44\%/26.11\%，说明我保留 CTNet 是实验驱动的模型选择。
+
+\subsection*{第 12 页：面向 OpenBCI 的通道压缩（1:00）}
+通道压缩研究回答的是：64 通道实验室导联能否向 8 通道 OpenBCI 兼容配置迁移。最终通道是 C3、C4、FC3、FC4、CP3、CP4、Cz 和 FCz。压缩后的模型输入从 [B, 1, 64, 1000] 变成 [B, 1, 8, 1000]，下游分类头仍输出 4 类 logits。其中 C3 特别重要，这符合左侧感觉运动皮层与右手运动想象相关的神经生理解释。微调后 8 通道达到 72.54\%，支持离线可行性，但不证明实时 OpenBCI 控制已经完成。
+
+\textbf{应答提示：} 边界：这是 offline 8-channel evidence，不是 native live hardware validation。
+
+\subsection*{第 13 页：机械臂控制与强化学习方法（1:00）}
+控制器被建模成 DQN 问题。基础状态是 5 维：[y, z, target\_y, target\_z, distance]；EEG 增强版本是 7 维，在后面加入 eeg\_pred 和 confidence。动作是左、右、上、下四个离散方向；在 smooth trajectory 版本中也测试过 8 方向动作和长度 10 的动作序列。DQN 的输出是每个动作的 Q-value，形状是 [B, action\_dim]。奖励综合了到达目标、距离改善、步数成本以及边界或不稳定运动惩罚。这样控制器学习的是纠错策略，而不是直接执行每个 EEG 分类结果。
+
+\textbf{应答提示：} 定量 RL 结果来自仿真到达任务，不是实体真人 EEG 闭环；要能背出 state 5/7 维、action 4/8 维、Q-value 输出。
+
+\subsection*{第 14 页：强化学习结果（1:00）}
+我在同一个 2D reaching 协议下比较了三种 DQN 架构。CNN+LSTM 最终到达率是 97\%，Light Transformer 是 99\%，完整 Transformer DQN 达到 100\%，最终 reward 最高，为 10.39。RL 训练中常用 batch size 64，从 replay buffer 采样 transition，discount factor gamma 取 0.99，soft target update tau 取 0.005。我的解读是 Transformer 风格的序列策略能学到很强的到达行为；但从部署角度，Light Transformer 很有吸引力，因为它用更低复杂度接近相同到达率。
+
+\textbf{应答提示：} 完整 Transformer 是最好结果，Light Transformer 是工程折中；RL batch 是 replay mini-batch，不是 EEG trial batch。
+
+\subsection*{第 15 页：端到端结果（1:00）}
+这是最核心结果。EEGTransformer 在 630 个 PhysioNet trial 上分类精度为 82.22\%。在控制闭环里，加入 EEG 证据的 DQN 到达率是 98.7\%，仅状态 DQN 是 99.0\%。这说明控制成功率不被瞬时 EEG 精度直接封顶，因为 DQN 可以跨步恢复。模块通信上，分类器每个控制步只给 DQN 两个额外量：预测类别 eeg\_pred 和 softmax 最大值 confidence；DQN 仍然必须结合当前末端位置、目标位置和距离做序列决策。EEG 证据主要体现在加速训练：加入 EEG 是 668 秒，不加入是 1130 秒。因此准确结论是 EEG 提供了有用学习信号，而不是在这个简化任务里证明 EEG 必不可少。
+
+\textbf{应答提示：} 这一页容易被问，要精确区分训练速度和最终到达率；EEG 传的是 evidence，不是 actuator command。
+
+\subsection*{第 16 页：结论、边界与岗位匹配（1:00）}
+总结一下，这个项目展示了一个可行的 MI-BCI 系统链路：EEGTransformer 解码器、个体微调、离线 8 通道压缩，以及仿真闭环 DQN 控制。答辩后我补做了 ATCNet 对照、当前 CTNet 补测、训练窗口参数化、monitor-based early stopping 和实时重叠滑窗接口。边界同样重要：EEG 分类是离线数据，控制是仿真，BrainFlow 是 synthetic-board 测试，没有伦理审批所以未做真人 OpenBCI 闭环。和岗位匹配的部分是神经电生理表征学习、训练评估管线、下游迁移和闭环任务验证。
+
+\textbf{应答提示：} 结尾体现技术自信，同时诚实说明验证边界；参数、vector 维度和模块通信放到下一页速查。
+
+\subsection*{第 17 页：面试追问速查：参数与接口（1:00）}
+这一页专门回答面试里常见的细节追问。模型输入方面，EEG epoch tensor 是 [B,1,C,1000]，C 根据数据集不同分别是 22、3、64 或离线压缩后的 8；分类器输出 logits/probs [B,n\_classes]，再取 predicted class 和 confidence 两个量传给控制器。控制方面，基础 DQN state 是 5 维 [y,z,target\_y,target\_z,distance]，EEG-aware state 是 7 维，action 是 4 个离散方向，smooth 版本测试过 8 方向动作。训练方面，BCI IV-2a/2b 补测用 batch size 64、100 epochs、lr 0.001；PhysioNet 10-subject sanity run 用 batch size 128、100 epochs、patience 30、lr 0.0005；RL replay batch size 64，gamma 0.99，tau 0.005。epoch 是训练上限，最终汇报与任务目标一致的 best checkpoint。模块通信可以概括为：preprocess 传 epoch tensor，classifier 传 class/confidence，DQN 传 action id 或 Q-values，执行接口再把 action 转成 dy/dz、速度、SDK 或串口命令。
+
+\textbf{应答提示：} 这一页不要塞进结论页；作为追问速查页，先讲维度，再讲传输内容，最后讲 early stopping 取舍。
+
+\newpage
+\section*{Q\&A：逐页技术细节}
+\subsection*{Q1. 什么叫 integrated pipeline?}
+意思是 EEG 解码、DQN 控制、通道压缩和硬件接口不是分开展示，而是在同一条系统链路里验证；分类不是终点，下游控制才是最终任务。
+
+\subsection*{Q2. 为什么开环控制脆弱?}
+因为错误 EEG 类别会直接映射成错误动作。闭环控制能利用状态反馈从短时错误中恢复。
+
+\subsection*{Q3. 为什么使用 8 到 30 Hz?}
+运动想象与感觉运动皮层的 Mu 和 Beta 节律强相关，这个频段覆盖主要 ERD/ERS 信息。
+
+\subsection*{Q4. 你的分类器是不是 SOTA?}
+不是。重新补测后，当前 CTNet/EEGTransformer 在 BCI IV-2a 上是 78.09\% ± 7.20\%，比原报告 73.80\% 高，但仍低于 ATCNet 文献 80.5\%。所以我会说它有竞争力，足够支撑系统研究，但不会包装成 IV-2a 排行榜第一。
+
+\subsection*{Q5. 为什么强调 ATCNet baseline?}
+因为 ATCNet 是很强的现代 EEG attention/TCN 架构，面试官可能会问为什么不用它。现在可以分两层回答：在 IV-2a 上，ATCNet 文献 80.5\%，当前 CTNet 补测 78.09\%，接近但没有超过；在我的 PhysioNet 10-subject 4 秒 sanity 设置下，CTNet 是 35.00\%，高于 ATCNet baseline 的 29.44\%/26.11\%。
+
+\subsection*{Q6. ATCNet 论文里很强，为什么你这里不强?}
+要分开说。ATCNet 文献 80.5\% 是 BCI IV-2a 协议结果；我用当前 CTNet 补测同一 IV-2a 数据集，结果是 78.09\% ± 7.20\%，低 2.41 个百分点。PhysioNet 上的 35.00\% vs 29.44\%/26.11\% 是我补做的 10-subject 4 秒 sanity check，只能说明在我的 PhysioNet 预处理和工程链路中，ATCNet baseline 没有超过 CTNet。
+
+\subsection*{Q7. 为什么改 early stopping?}
+因为 early stopping 是模型选择规则，不是绝对正确。原来按 validation loss 选模型，在 PhysioNet 10-subject 4 秒 sanity run 中得到 33.33\%；改成 --monitor val\_acc 后选到 35.00\%。所以我把脚本改成可选 val\_loss、val\_acc、val\_kappa，并保存 best-loss、best-acc、best-kappa 和 last checkpoint。
+
+\subsection*{Q8. 为什么选这些数据集而不是更多?}
+它们开放、MI 相关、可比较，并覆盖通道数、类别难度和被试规模。更多数据集会增加协议差异，反而让问题不清晰。
+
+\subsection*{Q9. 为什么不把所有数据集合并训练?}
+不同数据集通道、类别、采样率、被试和实验协议不同，直接合并会造成不公平和难解释的结果。
+
+\subsection*{Q10. 为什么 IV-2b 不用于四方向控制?}
+IV-2b 只有两类，而控制映射需要四个方向。它更适合作为低通道二分类压力测试。
+
+\subsection*{Q11. 为什么 EEG 类别不是最终动作?}
+因为分类器有噪声。DQN 把类别和置信度当作证据，再结合机械臂状态和目标反馈决策。
+
+\subsection*{Q12. 关键 vector 维度是什么?}
+EEG 分类输入通常是 [B,1,C,1000]：BCI IV-2a 的 C=22，BCI IV-2b 的 C=3，PhysioNet 的 C=64，OpenBCI 兼容离线压缩的 C=8。分类器输出 logits/probs 是 [B,n\_classes]，predicted class 和 confidence 可以看作每个样本两个标量。RL 基础 state 是 5 维 [y,z,target\_y,target\_z,distance]，EEG-aware state 是 7 维，动作是 4 维离散方向；smooth 版本测试过 8 维动作集合。
+
+\subsection*{Q13. 模块之间具体传什么?}
+预处理模块传标准化后的 EEG epoch tensor；分类模块传 logits/probability、class id 和 confidence，其中真正进入 DQN 的通常是 class id 与 confidence；DQN 模块传 action id 或 Q-values；仿真/执行模块接收 action id 后更新末端位置，或在接口层转成 dy/dz、速度指令、串口指令或机械臂 SDK 命令。
+
+\subsection*{Q14. 分类器输出如何变成机械臂动作?}
+不是直接把 left/right 等类别硬映射成动作，而是把类别和置信度拼进 state vector。DQN 再结合末端位置、目标位置和距离输出 Q-values，选择最大 Q-value 对应的动作。这样一次 EEG 分类错误不会直接决定整段轨迹。
+
+\subsection*{Q15. batch size 怎么选?}
+BCI IV-2a/2b 补测使用 batch size 64，主要是 EEG trial 数量较小、显存压力低，同时保持梯度估计稳定；PhysioNet 10-subject sanity run 使用 batch size 128，因为样本更多且输入规整；RL 的 batch size 64 是从 replay buffer 采样 transition，含义不同于 EEG trial batch。
+
+\subsection*{Q16. epoch 和 early stopping 怎么取舍?}
+epoch 是训练上限，不等于一定采用最后一轮。早停如果只看 val\_loss，可能选到校准更好但 accuracy 较低的模型；如果面试或任务目标是分类正确率，可以用 val\_acc 或 val\_kappa 选 best checkpoint，同时保留 last checkpoint 做 sanity check。我的做法是把 monitor 参数化，并报告与任务目标一致的 checkpoint，而不是绝对相信某一种 early stopping。
+
+\subsection*{Q17. 为什么不默认用 ICA?}
+在本项目有限测试中，ICA 平均增益小且不稳定，有时降低精度，所以主流程选择更稳定的 bandpass-only。
+
+\subsection*{Q18. 为什么 CNN 加 Transformer?}
+CNN 提供 EEG 空间和局部时序归纳偏置，Transformer 负责 trial 内较长时序依赖。
+
+\subsection*{Q19. 56.54\% 到 88.78\% 说明什么?}
+说明跨被试泛化确实难，但 pooled 表征经过个体微调后可以有效适配。
+
+\subsection*{Q20. 三个分类数字如何理解?}
+78.09\%、85.44\%、88.78\% 分别来自不同协议，说明解码器在互补设置中可用，不是一个统一排行榜。
+
+\subsection*{Q21. 最终 8 通道是哪几个?}
+C3、C4、FC3、FC4、CP3、CP4、Cz、FCz。
+
+\subsection*{Q22. 为什么 C3 重要?}
+C3 位于左侧感觉运动皮层附近，对右手运动想象信息较敏感；在消融中移除 C3 造成最大下降。
+
+\subsection*{Q23. DQN 的 state/action/reward 是什么?}
+状态是机械臂位置、目标、距离，可选 EEG 类别和置信度；动作是四方向；奖励鼓励到达和距离改善，惩罚低效或越界运动。
+
+\subsection*{Q24. 哪个 DQN 架构最好?}
+完整 Transformer DQN 到达率 100\%、reward 最高；Light Transformer 是更轻量的部署折中。
+
+\subsection*{Q25. 为什么 82.22\% EEG 精度还能得到约 99\% 到达率?}
+因为 DQN 是闭环序列决策，一次错误类别不会必然导致任务失败，后续状态反馈可以纠正。
+
+\subsection*{Q26. EEG 对 DQN 是否真的有帮助?}
+有，但主要体现在训练速度：加入 EEG 后 668 秒，不加入 1130 秒；最终到达率接近。
+
+\subsection*{Q27. 哪些内容没有验证?}
+没有做真人 OpenBCI 在线闭环。项目使用离线公开 EEG、PyBullet 仿真和 BrainFlow synthetic-board 接口验证。
+
+\newpage
+\section*{Q\&A：反思与边界问题}
+\subsection*{R1. 项目最难的部分是什么?}
+最难的是把有噪声的 EEG 解码和序列控制连接起来。MI 预测不是干净命令，而是带延迟和不确定性的观测，所以需要决定如何把类别与置信度传给 DQN，并设计奖励让控制器能纠错。
+
+\subsection*{R2. 项目最强的部分是什么?}
+最强的是系统级集成和实验驱动的模型取舍。端到端结果说明闭环很重要：EEG 分类不完美时，控制器仍能通过反馈保持高控制成功率。补做 ATCNet baseline、CTNet 补测和 monitor-based checkpoint 选择也说明我不是盲目堆新模型，而是根据任务证据改进训练评估。
+
+\subsection*{R3. 项目最弱的部分是什么?}
+最弱的是 EEG 解码任务和简化控制 benchmark 之间仍有 gap。下一步需要原生实时状态表示、更短窗口、更紧密的 MI 证据到动作决策接口。
+
+\subsection*{R4. 你最不该过度相信哪个结果?}
+8 通道结果需要谨慎，因为它是从 64 通道数据做的子集研究，不是原生 8 通道采集。真实电极阻抗、佩戴位置和伪迹会影响性能。
+
+\subsection*{R5. 如果继续做，你下一步做什么?}
+做原生 8 通道实时推理路径，测试短窗口和重叠窗口，加入 confidence rejection，并评估 EEG 异步输入时 DQN 是否仍有收益。
+
+\subsection*{R6. 如果重做项目，你会改变什么?}
+我会更早把部署约束放进实验设计：更早训练原生 8 通道模型，更早定义控制状态接口，并从一开始记录 latency、confidence calibration 和复现实验。
+
+\subsection*{R7. 最大 overclaim 风险是什么?}
+把不同阶段指标混成一个结论。分类精度、通道压缩精度、DQN 到达率和训练速度回答的是不同问题，必须分别解释。
+
+\subsection*{R8. 一句话总结?}
+这个项目证明了 EEGTransformer 解码、个体适配、OpenBCI 方向通道压缩和 DQN 闭环控制可以组成可行的 MI-BCI 机器人控制管线。
+
+\newpage
+\section*{Q\&A：对齐上海曦涟科技岗位}
+\subsection*{J1. 这个项目和岗位的神经电生理表征学习如何对应?}
+EEGTransformer 的输入就是多通道神经电生理时序数据；CNN 学局部时空模式，Transformer 学 trial 内长程依赖，微调实验验证了表征迁移能力。
+
+\subsection*{J2. 你做过自监督预训练吗?}
+这个项目主要是监督跨被试预训练加个体微调，还没有做自监督。我理解岗位需要的下一步可以是 masked time-series modeling、contrastive learning 或跨会话一致性学习，用无标签长时程数据预训练基础表征。
+
+\subsection*{J3. 如何建设大规模可复现训练管线?}
+我会把数据规范、预处理配置、模型配置、随机种子、训练日志、评估脚本和结果表全部版本化。这个项目里我已经把训练窗口 tmin/tmax/target-samples 参数化，并把 early stopping 做成 val\_loss/val\_acc/val\_kappa monitor 选择，同时保存多个 checkpoint，避免只靠单一 loss 曲线做结论。
+
+\subsection*{J4. 你如何理解下游迁移和少样本学习?}
+BCI 新用户和新会话差异大，所以基础模型要先学习通用神经表征，再用少量标注或校准数据快速适配。我的 PhysioNet 56.54\% 到 88.78\% 就是这种思路的监督版本。
+
+\subsection*{J5. 你能处理植入式或 spike 数据吗?}
+我目前项目主要是非侵入式 EEG；但核心流程，包括多通道时序预处理、窗口化、表征学习、下游解码和评估闭环，可以迁移到 spike/LFP。需要补齐 SpikeInterface、Intan/Neuro 数据格式和 spike sorting 相关工具链。
+
+\subsection*{J6. 你为什么适合脑机接口算法工程师?}
+我有 EEG 数据处理、PyTorch 模型训练、Transformer 时序建模、迁移微调、强化学习控制、仿真验证和接口联调经验。这个岗位要的不是单一模型，而是从神经数据到下游任务收益的完整工程链路，这正是我项目里重点做的部分。
+
+\section*{30 秒收尾}
+我的项目核心不是把 EEG 分类单点指标做到最高，而是把有噪声的神经电生理表征接入闭环决策系统。通过 EEGTransformer、跨被试预训练、个体微调和 Transformer DQN，我验证了在 EEG 解码不完美的情况下，系统仍能保持接近 99\% 的仿真到达率。这个经验和岗位强调的神经电生理表征学习、下游迁移、训练管线与真实场景闭环评估是高度一致的。
+
+\end{document}

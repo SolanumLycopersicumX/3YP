@@ -230,6 +230,7 @@ def run_realtime_control(
     arm_env,                         # 机械臂环境 (仿真或物理)
     max_steps: int = 20,
     epoch_duration: float = 4.0,     # 每次 EEG 采集的时长
+    stride_sec: Optional[float] = None,  # 重叠滑窗步长
     use_rl: bool = False,            # 是否使用 RL 策略 (否则直接用 MI→action 映射)
     rl_model = None,                 # RL 模型
     rl_device = None,                # RL 设备
@@ -256,6 +257,8 @@ def run_realtime_control(
         最大步数
     epoch_duration : float
         每次 EEG 采集时长 (秒)
+    stride_sec : float or None
+        若设置, 使用 epoch_duration 长度窗口并每 stride_sec 秒输出一次.
     use_rl : bool
         是否使用 RL 策略决策
     rl_model : nn.Module or None
@@ -279,6 +282,8 @@ def run_realtime_control(
         print("=" * 70)
         print(f"  最大步数: {max_steps}")
         print(f"  EEG epoch 时长: {epoch_duration}s")
+        if stride_sec is not None:
+            print(f"  EEG stride: {stride_sec}s ({1.0 / stride_sec:.2f} Hz after warmup)")
         print(f"  控制模式: {'RL 策略' if use_rl else 'MI 直接映射'}")
         print()
     
@@ -288,7 +293,13 @@ def run_realtime_control(
             print(f"[Step {step_idx + 1}/{max_steps}] 采集 EEG 数据 ({epoch_duration}s)...", 
                   end="", flush=True)
         
-        epoch = eeg_stream.get_eeg_epoch_for_ctnet(duration_sec=epoch_duration)
+        if stride_sec is not None:
+            epoch = eeg_stream.get_sliding_eeg_epoch_for_ctnet(
+                window_sec=epoch_duration,
+                stride_sec=stride_sec,
+            )
+        else:
+            epoch = eeg_stream.get_eeg_epoch_for_ctnet(duration_sec=epoch_duration)
         
         # 2. CTNet 分类
         mi_class, probs = classifier.predict(epoch)
@@ -456,6 +467,8 @@ def parse_args():
                    help="OpenBCI 串口 (真实硬件时必需)")
     p.add_argument("--epoch-duration", type=float, default=4.0,
                    help="每次 EEG 采集时长 (秒)")
+    p.add_argument("--stride-sec", type=float, default=None,
+                   help="重叠滑窗步长 (秒). 例如 epoch=4, stride=1 表示 1Hz 输出")
     
     # CTNet 参数
     p.add_argument("--ctnet-model", type=str,
@@ -514,7 +527,10 @@ def main():
     # 1. 初始化 EEG 数据流
     # ----------------------------------------------------------------
     print("[1/4] 初始化 EEG 数据流...")
-    from scripts.openbci_stream import OpenBCIStream
+    try:
+        from scripts.openbci_stream import OpenBCIStream
+    except ModuleNotFoundError:
+        from openbci_stream import OpenBCIStream
     
     if args.mode == "physical":
         # 真实硬件
@@ -606,6 +622,7 @@ def main():
             arm_env=arm_env,
             max_steps=args.steps,
             epoch_duration=args.epoch_duration,
+            stride_sec=args.stride_sec,
             use_rl=args.use_rl,
             rl_model=rl_model,
             rl_device=device,
@@ -620,6 +637,7 @@ def main():
             "norm_step": args.norm_step,
             "step_rad": args.step_rad,
             "epoch_duration": args.epoch_duration,
+            "stride_sec": args.stride_sec,
             "history": [
                 {
                     "step": s.step,
